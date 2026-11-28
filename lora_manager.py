@@ -59,7 +59,8 @@ CONTENT_SECURITY_POLICY = (
     "style-src 'self' https://fonts.googleapis.com; "
     "font-src https://fonts.gstatic.com; "
     # image.civitai.com redirects to CDN hosts such as blobs-b2.civitai.com.
-    "img-src 'self' data: https://*.civitai.com; "
+    # hearmemanai.com serves the logo and favicon (no binaries in the runtime repo).
+    "img-src 'self' data: https://*.civitai.com https://hearmemanai.com; "
     "frame-ancestors 'self'; base-uri 'none'; form-action 'self'"
 )
 # Signed links (LoRA Trainer purchases, S3/GCS/CDN URLs) carry their secret in

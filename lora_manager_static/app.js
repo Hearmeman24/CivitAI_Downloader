@@ -5,13 +5,13 @@
 
   // Shared class recipes (Tailwind classes; the theme holds the only values).
   const C = {
-    input: 'w-full min-w-0 bg-background border border-border rounded px-3 py-2 text-base text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-2 focus:ring-primary',
-    btn: 'inline-flex items-center justify-center gap-2 rounded px-4 py-2 text-base font-medium min-h-control shrink-0 disabled:opacity-60',
+    input: 'w-full min-w-0 bg-background border border-border rounded px-3 py-2 text-base text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-2 focus:ring-ring',
+    btn: 'inline-flex items-center justify-center gap-2 rounded-full px-4 py-2 text-base font-medium min-h-control shrink-0 disabled:opacity-60',
     primary: 'bg-primary text-on-primary',
-    ghost: 'border border-border text-foreground hover:bg-surface-raised',
+    ghost: 'border border-border-strong text-foreground hover:bg-surface-raised',
     card: 'bg-surface border border-border rounded-lg',
     chip: 'inline-flex items-center rounded-full border border-border px-2 text-xs text-muted-foreground',
-    link: 'text-primary hover:underline',
+    link: 'text-brand hover:underline',
   };
 
   const $ = (id) => document.getElementById(id);
@@ -73,7 +73,7 @@
     history.replaceState(null, '', tab === 'library' ? '#library' : '#');
     for (const name of ['download', 'library']) {
       const active = name === tab;
-      $(`tab-${name}`).className = `pb-3 border-b-2 ${active ? 'border-primary text-foreground font-medium' : 'border-transparent text-muted-foreground hover:text-foreground'}`;
+      $(`tab-${name}`).className = `pb-3 border-b-2 ${active ? 'border-brand text-foreground font-medium' : 'border-transparent text-muted-foreground hover:text-foreground'}`;
       $(`tab-${name}`).setAttribute('aria-selected', String(active));
       $(`panel-${name}`).classList.toggle('hidden', !active);
     }
@@ -208,14 +208,14 @@
 
     const fileRows = version.files.map((file) => {
       const on = choice.files.has(file.id);
-      const box = h('input', { type: 'checkbox', checked: on, class: 'w-4 h-4 shrink-0 accent-primary', onchange: () => {
+      const box = h('input', { type: 'checkbox', checked: on, class: 'w-4 h-4 shrink-0 accent-brand', onchange: () => {
         if (choice.files.has(file.id)) choice.files.delete(file.id); else choice.files.add(file.id);
         renderResolved();
       } });
       const pickle = file.format && file.format !== 'SafeTensor';
       const details = [file.sizeBytes ? bytes(file.sizeBytes) : null, file.format, file.fp, file.size,
         file.primary && version.files.length > 1 ? 'recommended' : null].filter(Boolean).join(' · ');
-      return h('label', { class: `flex items-center gap-3 p-3 rounded border cursor-pointer ${on ? 'border-primary bg-primary/10' : 'border-border hover:bg-surface-raised'}` },
+      return h('label', { class: `flex items-center gap-3 p-3 rounded border cursor-pointer ${on ? 'border-brand bg-brand/10' : 'border-border hover:bg-surface-raised'}` },
         box,
         h('div', { class: 'flex flex-col min-w-0 flex-1' },
           h('span', { class: 'font-mono text-sm truncate', text: file.name, title: file.name }),
@@ -311,7 +311,7 @@
           h('div', { class: 'h-1 rounded-full bg-surface-raised overflow-hidden' },
             (() => {
               // Set through CSSOM: the Content-Security-Policy blocks style attributes.
-              const bar = h('div', { class: 'h-full bg-primary transition-all' });
+              const bar = h('div', { class: 'h-full bg-brand transition-all' });
               bar.style.width = `${pct || 0}%`;
               return bar;
             })()));
@@ -380,7 +380,7 @@
     let words = null;
     if (info?.trainedWords?.length) {
       const text = info.trainedWords.join(', ');
-      words = h('button', { type: 'button', class: 'text-left text-xs font-mono text-primary truncate hover:underline', title: 'Copy trigger words', text: `⧉ ${text}`,
+      words = h('button', { type: 'button', class: 'text-left text-xs font-mono text-brand truncate hover:underline', title: 'Copy trigger words', text: `⧉ ${text}`,
         onclick: async (event) => {
           const button = event.currentTarget;
           try { await navigator.clipboard.writeText(text); button.textContent = '✓ Copied'; }
@@ -462,11 +462,15 @@
     const host = location.hostname.replace(/-\d+\.proxy\.runpod\.net$/, '-8188.proxy.runpod.net');
     return host !== location.hostname ? `${location.protocol}//${host}/` : `${location.protocol}//${location.hostname}:8188/`;
   }
+  // The logo comes from hearmemanai.com; if the site is unreachable the
+  // wordmark text stands alone instead of a broken image.
+  $('brand-logo').addEventListener('error', (event) => event.currentTarget.remove());
+
   async function boot() {
     showTab(state.tab);
     try {
       state.status = await api('GET', '/api/status');
-      $('loras-dir').textContent = `ComfyUI · ${state.status.lorasDir}`;
+      $('loras-dir').textContent = `LoRAs folder: ${state.status.lorasDir}`;
       $('comfy-link').href = comfyUrl(state.status.comfyUrl);
       renderToken();
     } catch (e) { setLinkError(e.message); }

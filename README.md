@@ -160,7 +160,10 @@ the browser. The page has no login: anyone with the pod's proxy URL can use it,
 like the ComfyUI port itself.
 
 The page is plain HTML and JavaScript with a committed Tailwind stylesheet, so
-pods need no Node. After changing classes in `lora_manager_static/`, rebuild it:
+pods need no Node. It uses the hearmemanai.com design (Sora, near-white pill
+buttons, lavender accent) and loads the HearmemanAI logo from hearmemanai.com
+rather than shipping an image file; if the site is unreachable the wordmark
+text shows on its own. After changing classes in `lora_manager_static/`, rebuild it:
 
 ```bash
 cd ui && npm ci && npm run build

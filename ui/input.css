@@ -1,27 +1,34 @@
-/* Tokens only. All styling lives in Tailwind classes in the markup and app.js. */
+/* Tokens only: hearmemanai.com's values. All styling lives in Tailwind classes
+   in the markup and app.js. */
 @tailwind base;
 @tailwind components;
 @tailwind utilities;
 
 @layer base {
   :root {
-    --background: 11 12 14; --surface: 20 21 23; --surface-raised: 29 30 34; --border: 41 43 48;
-    --foreground: 241 241 243; --muted-foreground: 156 158 166; --primary: 191 163 250;
-    --on-primary: 11 12 14; --destructive: 248 113 113; --success: 74 222 128;
+    --background: 11 12 14; --surface: 20 21 23; --surface-raised: 29 30 34;
+    --border: 41 43 48; --border-strong: 75 78 86;
+    --foreground: 241 241 243; --muted-foreground: 156 158 166;
+    --primary: 248 250 252; --on-primary: 11 12 14; --brand: 191 163 250; --ring: 147 197 253;
+    --destructive: 239 68 68; --success: 34 197 94;
     color-scheme: dark;
   }
   @media (prefers-color-scheme: light) {
     :root:not([data-theme="dark"]) {
-      --background: 246 246 248; --surface: 255 255 255; --surface-raised: 238 239 242; --border: 226 227 232;
-      --foreground: 22 23 26; --muted-foreground: 98 100 108; --primary: 124 92 214;
-      --on-primary: 255 255 255; --destructive: 185 28 28; --success: 21 128 61;
+      --background: 246 246 248; --surface: 255 255 255; --surface-raised: 238 239 242;
+      --border: 226 227 232; --border-strong: 190 192 199;
+      --foreground: 22 23 26; --muted-foreground: 98 100 108;
+      --primary: 22 23 26; --on-primary: 255 255 255; --brand: 124 92 214; --ring: 37 99 235;
+      --destructive: 185 28 28; --success: 21 128 61;
       color-scheme: light;
     }
   }
   :root[data-theme="light"] {
-    --background: 246 246 248; --surface: 255 255 255; --surface-raised: 238 239 242; --border: 226 227 232;
-    --foreground: 22 23 26; --muted-foreground: 98 100 108; --primary: 124 92 214;
-    --on-primary: 255 255 255; --destructive: 185 28 28; --success: 21 128 61;
+    --background: 246 246 248; --surface: 255 255 255; --surface-raised: 238 239 242;
+    --border: 226 227 232; --border-strong: 190 192 199;
+    --foreground: 22 23 26; --muted-foreground: 98 100 108;
+    --primary: 22 23 26; --on-primary: 255 255 255; --brand: 124 92 214; --ring: 37 99 235;
+    --destructive: 185 28 28; --success: 21 128 61;
     color-scheme: light;
   }
 }
