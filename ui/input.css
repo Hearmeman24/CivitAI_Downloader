@@ -1,0 +1,27 @@
+/* Tokens only. All styling lives in Tailwind classes in the markup and app.js. */
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  :root {
+    --background: 11 12 14; --surface: 20 21 23; --surface-raised: 29 30 34; --border: 41 43 48;
+    --foreground: 241 241 243; --muted-foreground: 156 158 166; --primary: 191 163 250;
+    --on-primary: 11 12 14; --destructive: 248 113 113; --success: 74 222 128;
+    color-scheme: dark;
+  }
+  @media (prefers-color-scheme: light) {
+    :root:not([data-theme="dark"]) {
+      --background: 246 246 248; --surface: 255 255 255; --surface-raised: 238 239 242; --border: 226 227 232;
+      --foreground: 22 23 26; --muted-foreground: 98 100 108; --primary: 124 92 214;
+      --on-primary: 255 255 255; --destructive: 185 28 28; --success: 21 128 61;
+      color-scheme: light;
+    }
+  }
+  :root[data-theme="light"] {
+    --background: 246 246 248; --surface: 255 255 255; --surface-raised: 238 239 242; --border: 226 227 232;
+    --foreground: 22 23 26; --muted-foreground: 98 100 108; --primary: 124 92 214;
+    --on-primary: 255 255 255; --destructive: 185 28 28; --success: 21 128 61;
+    color-scheme: light;
+  }
+}

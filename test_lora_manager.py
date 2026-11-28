@@ -1,0 +1,519 @@
+"""Offline tests for the LoRA Manager web UI backend."""
+
+from __future__ import annotations
+
+import http.client
+import json
+import os
+import socket
+import struct
+import tempfile
+import threading
+import unittest
+from pathlib import Path
+from unittest import mock
+
+import lora_manager as lm
+
+
+def safetensors_bytes(keys=("lora_unet_down.lora_up.weight",), extra=b"") -> bytes:
+    header = {"__metadata__": {"format": "pt"}}
+    offset = 0
+    for key in keys:
+        header[key] = {
+            "dtype": "F16",
+            "shape": [2],
+            "data_offsets": [offset, offset + 4],
+        }
+        offset += 4
+    raw = json.dumps(header).encode("utf-8")
+    return struct.pack("<Q", len(raw)) + raw + b"\0" * offset + extra
+
+
+class FakeResponse:
+    def __init__(self, body: bytes, status=200, headers=None):
+        self.body = body
+        self.status_code = status
+        self.headers = headers or {}
+        self.closed = False
+
+    def iter_content(self, chunk_size=1):
+        for index in range(0, len(self.body), chunk_size):
+            yield self.body[index : index + chunk_size]
+
+    def close(self):
+        self.closed = True
+
+
+def model_payload(versions, model_type="LORA"):
+    return {
+        "id": 10,
+        "name": "Test LoRA",
+        "type": model_type,
+        "creator": {"username": "maker"},
+        "stats": {"downloadCount": 1234},
+        "modelVersions": versions,
+    }
+
+
+def version_payload(version_id, files, images=None):
+    return {
+        "id": version_id,
+        "modelId": 10,
+        "name": f"v{version_id}",
+        "baseModel": "Wan Video 2.2",
+        "files": [
+            {
+                "id": file_id,
+                "name": f"file{file_id}.safetensors",
+                "type": "Model",
+                "sizeKB": 1024,
+                "hashes": {"SHA256": f"{file_id:064X}"},
+                "metadata": {"format": "SafeTensor", "fp": "fp16"},
+            }
+            for file_id in files
+        ]
+        + [{"id": 999, "name": "data.zip", "type": "Training Data", "sizeKB": 1}],
+        "images": images or [],
+    }
+
+
+class HelperTests(unittest.TestCase):
+    def test_safetensors_validation_accepts_well_formed_file(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "a.safetensors"
+            path.write_bytes(safetensors_bytes())
+            header = lm.validate_safetensors_file(path)
+            self.assertTrue(lm.looks_like_lora(header))
+
+    def test_safetensors_validation_rejects_truncated_and_garbage(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "a.safetensors"
+            path.write_bytes(safetensors_bytes()[:-2])
+            with self.assertRaises(lm.UserError):
+                lm.validate_safetensors_file(path)
+            path.write_bytes(b"<html>login required</html>")
+            with self.assertRaises(lm.UserError):
+                lm.validate_safetensors_file(path)
+
+    def test_non_lora_weights_are_detected(self):
+        header = {"bert.embeddings.weight": {}, "__metadata__": {}}
+        self.assertFalse(lm.looks_like_lora(header))
+        self.assertTrue(lm.looks_like_lora({"diffusion_model.x.lora_A.weight": {}}))
+
+    def test_preview_keeps_name_and_requests_a_small_still(self):
+        self.assertEqual(
+            lm.preview_url("https://image.civitai.com/k/u/original=true/1.mp4"),
+            "https://image.civitai.com/k/u/anim=false,width=450/1.mp4",
+        )
+        self.assertEqual(
+            lm.preview_url("https://image.civitai.com/k/u/1.jpeg"),
+            "https://image.civitai.com/k/u/anim=false,width=450/1.jpeg",
+        )
+        self.assertIsNone(lm.preview_url("https://evil.example/k/u/x/1.jpeg"))
+        self.assertIsNone(lm.preview_url("http://image.civitai.com/k/u/x/1.jpeg"))
+
+    def test_preview_prefers_least_explicit_image(self):
+        images = [
+            {
+                "url": "https://image.civitai.com/k/a/original=true/1.jpeg",
+                "nsfwLevel": 16,
+            },
+            {
+                "url": "https://image.civitai.com/k/b/original=true/2.jpeg",
+                "nsfwLevel": 1,
+            },
+        ]
+        self.assertIn("/b/", lm.first_preview(images))
+
+    def test_filenames(self):
+        self.assertEqual(
+            lm.filename_from_disposition(
+                "attachment; filename*=UTF-8''my%20lora.safetensors"
+            ),
+            "my lora.safetensors",
+        )
+        self.assertEqual(
+            lm.filename_from_disposition('attachment; filename="a.safetensors"'),
+            "a.safetensors",
+        )
+        self.assertEqual(lm.safe_filename("/x/y/z%20q.safetensors"), "z q.safetensors")
+        self.assertEqual(
+            lm.safe_filename("..\\..\\evil.safetensors"), "evil.safetensors"
+        )
+        with self.assertRaises(lm.UserError):
+            lm.safe_filename("model.ckpt")
+        with self.assertRaises(lm.UserError):
+            lm.safe_filename("")
+
+    def test_hugging_face_blob_links_become_resolve_links(self):
+        self.assertEqual(
+            lm.normalize_direct_url(
+                "https://huggingface.co/o/r/blob/main/x.safetensors"
+            ),
+            "https://huggingface.co/o/r/resolve/main/x.safetensors",
+        )
+        other = "https://cdn.example.com/blob/x.safetensors"
+        self.assertEqual(lm.normalize_direct_url(other), other)
+
+    def test_only_public_https_targets_are_fetched(self):
+        def resolver(address):
+            return lambda *args, **kwargs: [
+                (socket.AF_INET, socket.SOCK_STREAM, 6, "", (address, 443))
+            ]
+
+        with self.assertRaisesRegex(lm.UserError, "https"):
+            lm.check_public_https("http://example.com/a.safetensors")
+        with self.assertRaisesRegex(lm.UserError, "credentials"):
+            lm.check_public_https("https://u:p@example.com/a.safetensors")
+        for address in ("127.0.0.1", "10.1.2.3", "169.254.169.254", "192.168.0.1"):
+            with (
+                mock.patch("socket.getaddrinfo", resolver(address)),
+                self.assertRaisesRegex(lm.UserError, "private"),
+            ):
+                lm.check_public_https("https://looks-public.example/a.safetensors")
+        with mock.patch("socket.getaddrinfo", resolver("93.184.216.34")):
+            lm.check_public_https("https://example.com/a.safetensors")
+
+    def test_redirects_are_checked_hop_by_hop(self):
+        session = mock.Mock()
+        session.get.return_value = FakeResponse(
+            b"", 302, {"Location": "https://internal.example/x"}
+        )
+
+        def fake_check(url):
+            if "internal" in url:
+                raise lm.UserError("That link points at a private network address.")
+
+        with (
+            mock.patch.object(lm, "check_public_https", side_effect=fake_check),
+            self.assertRaisesRegex(lm.UserError, "private"),
+        ):
+            lm.open_public(session, "https://public.example/a.safetensors")
+        self.assertEqual(session.get.call_count, 1)
+
+    def test_human_errors(self):
+        self.assertIn("token", lm.human_error(RuntimeError("HTTP 401 Unauthorized")))
+        self.assertIn("403", lm.human_error(RuntimeError("returned HTTP 403")))
+        self.assertIn(
+            "***",
+            lm.human_error(RuntimeError("https://x/?token=supersecret failed")),
+        )
+
+
+class ManagerTestCase(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name) / "loras"
+        self.root.mkdir()
+        self.manager = lm.Manager(self.root)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+
+class ResolveCivitAITests(ManagerTestCase):
+    def resolve(self, link, model, versions=None):
+        versions = {str(v["id"]): v for v in (versions or model["modelVersions"])}
+        with (
+            mock.patch.object(
+                lm.dwa.CivitAIDownloader,
+                "_fetch_model",
+                lambda self, model_id: model if str(model_id) == "10" else None,
+            ),
+            mock.patch.object(
+                lm.dwa.CivitAIDownloader,
+                "_fetch_version",
+                lambda self, version_id: versions.get(str(version_id)),
+            ),
+        ):
+            return self.manager.resolve(link)
+
+    def test_model_link_with_several_versions_asks(self):
+        model = model_payload([version_payload(2, [21]), version_payload(1, [11])])
+        result = self.resolve("https://civitai.com/models/10", model)
+        self.assertFalse(result["autoStart"])
+        self.assertEqual(result["selectedVersionId"], 2)
+        self.assertEqual(result["selectedFileIds"], [21])
+        self.assertEqual([f["id"] for f in result["versions"][0]["files"]], [21])
+
+    def test_pinned_version_with_one_file_starts_immediately(self):
+        model = model_payload([version_payload(2, [21]), version_payload(1, [11])])
+        result = self.resolve("https://civitai.com/models/10?modelVersionId=1", model)
+        self.assertTrue(result["autoStart"])
+        self.assertEqual(result["selectedFileIds"], [11])
+
+    def test_download_url_and_air_pin_the_file(self):
+        model = model_payload([version_payload(20, [21, 22])])
+        result = self.resolve(
+            "https://civitai.com/api/download/models/20?fileId=22", model
+        )
+        self.assertTrue(result["autoStart"])
+        self.assertEqual(result["selectedFileIds"], [22])
+        result = self.resolve("civitai:10@20+21", model)
+        self.assertEqual(result["selectedFileIds"], [21])
+
+    def test_version_with_several_files_asks_and_skips_downloaded(self):
+        model = model_payload([version_payload(2, [21, 22])])
+        self.manager.library.index["x.safetensors"] = {"sha256": f"{21:064X}"}
+        result = self.resolve("https://civitai.com/models/10?modelVersionId=2", model)
+        self.assertFalse(result["autoStart"])
+        self.assertEqual(result["selectedFileIds"], [22])
+        files = result["versions"][0]["files"]
+        self.assertTrue(files[0]["downloaded"])
+
+    def test_checkpoints_are_refused(self):
+        model = model_payload([version_payload(2, [21])], model_type="Checkpoint")
+        with self.assertRaisesRegex(lm.UserError, "only downloads LoRAs"):
+            self.resolve("https://civitai.com/models/10", model)
+
+    def test_bare_id_that_is_both_model_and_version_is_ambiguous(self):
+        version = version_payload(10, [5])
+        model = model_payload([version])
+        with self.assertRaisesRegex(lm.UserError, "both a model ID and a version"):
+            self.resolve("10", model, [version])
+
+    def test_non_civitai_text_is_rejected_clearly(self):
+        with self.assertRaises(lm.UserError):
+            self.manager.resolve("not a link")
+        with self.assertRaises(lm.UserError):
+            self.manager.resolve("https://civitai.com/user/someone")
+
+
+class DirectDownloadTests(ManagerTestCase):
+    url = "https://cdn.example.com/lora/mira.safetensors?sig=abc"
+
+    def run_job(self, responses, filename="mira.safetensors"):
+        job = lm.Job(
+            id="a" * 12,
+            kind="direct",
+            filename=filename,
+            request={"kind": "direct", "url": self.url, "filename": filename},
+        )
+        calls = []
+
+        def fake_open(session, url, headers=None):
+            calls.append(headers or {})
+            return responses.pop(0)
+
+        with mock.patch.object(lm, "open_public", fake_open):
+            self.manager.run_direct(job)
+        return job, calls
+
+    def test_valid_file_is_saved_and_recorded(self):
+        body = safetensors_bytes()
+        job, _ = self.run_job(
+            [FakeResponse(body, headers={"Content-Length": str(len(body))})]
+        )
+        target = self.root / "mira.safetensors"
+        self.assertEqual(target.read_bytes(), body)
+        self.assertIsNone(job.note)
+        entry = self.manager.library.index["mira.safetensors"]
+        self.assertEqual(entry["origin"], {"source": "link", "host": "cdn.example.com"})
+        self.assertEqual(entry["sha256"], lm.sha256_file(target))
+        self.assertEqual(list(self.root.glob(".lora-manager-*.part")), [])
+
+    def test_interrupted_download_resumes_with_range(self):
+        body = safetensors_bytes()
+        key = lm.hashlib.sha256(self.url.split("?")[0].encode()).hexdigest()[:16]
+        (self.root / f".lora-manager-{key}.part").write_bytes(body[:10])
+        _, calls = self.run_job(
+            [
+                FakeResponse(
+                    body[10:],
+                    206,
+                    {"Content-Range": f"bytes 10-{len(body) - 1}/{len(body)}"},
+                )
+            ]
+        )
+        self.assertEqual(calls[0], {"Range": "bytes=10-"})
+        self.assertEqual((self.root / "mira.safetensors").read_bytes(), body)
+
+    def test_short_transfer_fails_and_keeps_partial_for_retry(self):
+        body = safetensors_bytes()
+        with self.assertRaisesRegex(lm.UserError, "stopped early"):
+            self.run_job(
+                [FakeResponse(body[:20], headers={"Content-Length": str(len(body))})]
+            )
+        self.assertFalse((self.root / "mira.safetensors").exists())
+        self.assertEqual(len(list(self.root.glob(".lora-manager-*.part"))), 1)
+
+    def test_html_error_page_is_rejected(self):
+        with self.assertRaises(lm.UserError):
+            self.run_job([FakeResponse(b"<html>expired</html>")])
+        self.assertEqual(list(self.root.glob("*.safetensors")), [])
+        self.assertEqual(list(self.root.glob(".lora-manager-*.part")), [])
+
+    def test_identical_existing_file_is_kept_and_different_one_renamed(self):
+        body = safetensors_bytes()
+        (self.root / "mira.safetensors").write_bytes(body)
+        job, _ = self.run_job([FakeResponse(body)])
+        self.assertEqual(job.note, "Already downloaded")
+        other = safetensors_bytes(("lora_te.lora_down.weight",))
+        job, _ = self.run_job([FakeResponse(other)])
+        self.assertEqual(job.filename, "mira_1.safetensors")
+        self.assertEqual((self.root / "mira.safetensors").read_bytes(), body)
+
+    def test_non_lora_is_saved_with_a_warning(self):
+        job, _ = self.run_job([FakeResponse(safetensors_bytes(("bert.weight",)))])
+        self.assertIn("does not look like a LoRA", job.note)
+
+
+class LibraryTests(ManagerTestCase):
+    def test_listing_tracks_files_and_skips_hidden_and_symlinks(self):
+        (self.root / "a.safetensors").write_bytes(safetensors_bytes())
+        (self.root / "sub").mkdir()
+        (self.root / "sub" / "b.safetensors").write_bytes(safetensors_bytes())
+        (self.root / ".civitai-1-x.part").write_bytes(b"x")
+        (self.root / "notes.txt").write_text("x")
+        os.symlink(self.root / "a.safetensors", self.root / "link.safetensors")
+        listing = self.manager.library.list()
+        self.assertEqual(
+            sorted(item["path"] for item in listing["items"]),
+            ["a.safetensors", "sub/b.safetensors"],
+        )
+        self.assertTrue(all(item["pending"] for item in listing["items"]))
+
+    def test_enrichment_hashes_and_caches_civitai_metadata(self):
+        path = self.root / "a.safetensors"
+        path.write_bytes(safetensors_bytes())
+        self.manager.library.list()
+        version = version_payload(
+            2,
+            [21],
+            [{"url": "https://image.civitai.com/k/u/original=true/1.jpeg"}],
+        )
+        version["model"] = {"name": "Found It"}
+        version["trainedWords"] = ["trig"]
+        response = FakeResponse(b"", 200)
+        response.json = lambda: version
+        response.raise_for_status = lambda: None
+        with mock.patch.object(
+            self.manager.session, "get", return_value=response
+        ) as get:
+            self.manager.library.enrich_pending()
+        self.assertIn(lm.sha256_file(path), get.call_args.args[0])
+        item = self.manager.library.list()["items"][0]
+        self.assertFalse(item["pending"])
+        self.assertEqual(item["civitai"]["modelName"], "Found It")
+        self.assertEqual(item["civitai"]["trainedWords"], ["trig"])
+        # A second pass uses the cache and makes no request.
+        with mock.patch.object(self.manager.session, "get") as get:
+            self.manager.library.enrich_pending()
+        get.assert_not_called()
+
+    def test_unknown_hash_is_remembered_as_not_found(self):
+        (self.root / "a.safetensors").write_bytes(safetensors_bytes())
+        self.manager.library.list()
+        with mock.patch.object(
+            self.manager.session, "get", return_value=FakeResponse(b"", 404)
+        ):
+            self.manager.library.enrich_pending()
+        item = self.manager.library.list()["items"][0]
+        self.assertFalse(item["pending"])
+        self.assertIsNone(item["civitai"])
+
+    def test_changed_file_is_looked_up_again(self):
+        path = self.root / "a.safetensors"
+        path.write_bytes(safetensors_bytes())
+        self.manager.library.record(path, "A" * 64)
+        path.write_bytes(safetensors_bytes(("x.lora_up.weight", "y.lora_up.weight")))
+        item = self.manager.library.list()["items"][0]
+        self.assertTrue(item["pending"])
+        self.assertIsNone(self.manager.library.index["a.safetensors"]["sha256"])
+
+    def test_delete_is_confined_to_the_lora_folder(self):
+        (self.root / "a.safetensors").write_bytes(b"x")
+        outside = Path(self.tmp.name) / "outside.safetensors"
+        outside.write_bytes(b"x")
+        os.symlink(outside, self.root / "link.safetensors")
+        library = self.manager.library
+        for bad in (
+            "../outside.safetensors",
+            "link.safetensors",
+            ".lora-manager/index.json",
+        ):
+            with self.assertRaises(lm.UserError):
+                library.delete(bad)
+        self.assertTrue(outside.exists())
+        library.delete("a.safetensors")
+        self.assertFalse((self.root / "a.safetensors").exists())
+
+
+class TokenTests(ManagerTestCase):
+    def test_token_sources(self):
+        with mock.patch.dict(os.environ, {}, clear=True):
+            self.assertEqual(self.manager.token_source(), "none")
+            self.manager.set_token("abc123")
+            self.assertEqual(self.manager.token_source(), "session")
+            self.assertEqual(self.manager.token(), "abc123")
+            self.manager.set_token("")
+            self.assertEqual(self.manager.token_source(), "none")
+        with mock.patch.dict(os.environ, {"CIVITAI_TOKEN": "envtok"}, clear=True):
+            self.assertEqual(self.manager.token_source(), "env")
+            self.assertEqual(self.manager.token(), "envtok")
+        with self.assertRaises(lm.UserError):
+            self.manager.set_token("has spaces in it")
+
+
+class HttpTests(ManagerTestCase):
+    def setUp(self):
+        super().setUp()
+        self.server = lm.build_server("127.0.0.1", 0, self.manager)
+        self.port = self.server.server_address[1]
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+
+    def tearDown(self):
+        self.server.shutdown()
+        self.server.server_close()
+        super().tearDown()
+
+    def request(self, method, path, body=None, headers=None):
+        connection = http.client.HTTPConnection("127.0.0.1", self.port, timeout=5)
+        connection.request(method, path, body=body, headers=headers or {})
+        response = connection.getresponse()
+        data = response.read()
+        connection.close()
+        return response.status, data
+
+    def test_status_never_returns_the_token(self):
+        with mock.patch.dict(os.environ, {"CIVITAI_TOKEN": "secret-token"}):
+            status, data = self.request("GET", "/api/status")
+        self.assertEqual(status, 200)
+        self.assertEqual(json.loads(data)["token"], "env")
+        self.assertNotIn(b"secret-token", data)
+
+    def test_writes_require_json_and_same_origin(self):
+        status, _ = self.request("POST", "/api/token", "token=x")
+        self.assertEqual(status, 415)
+        status, _ = self.request(
+            "POST",
+            "/api/token",
+            json.dumps({"token": "x"}),
+            {"Content-Type": "application/json", "Origin": "https://evil.example"},
+        )
+        self.assertEqual(status, 403)
+        self.assertEqual(self.manager.session_token, "")
+
+    def test_static_files_and_traversal(self):
+        status, data = self.request("GET", "/")
+        self.assertEqual(status, 200)
+        self.assertIn(b"LoRA Manager", data)
+        for path in ("/app.js", "/app.css"):
+            self.assertEqual(self.request("GET", path)[0], 200)
+        for path in ("/../lora_manager.py", "/%2e%2e/lora_manager.py", "/x/../app.js"):
+            self.assertEqual(self.request("GET", path)[0], 404)
+
+    def test_errors_are_json(self):
+        status, data = self.request(
+            "POST",
+            "/api/resolve",
+            json.dumps({"link": "http://example.com/a.safetensors"}),
+            {"Content-Type": "application/json"},
+        )
+        self.assertEqual(status, 400)
+        self.assertIn("https", json.loads(data)["error"])
+
+
+if __name__ == "__main__":
+    unittest.main()

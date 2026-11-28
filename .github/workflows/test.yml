@@ -26,13 +26,27 @@ jobs:
       - name: Run tests
         run: python -m unittest discover -v
       - name: Compile
-        run: python -m py_compile download.py download_with_aria.py test_*.py
+        run: python -m py_compile download.py download_with_aria.py lora_manager.py test_*.py
       - name: Lint and format
         run: |
-          ruff check download.py download_with_aria.py test_*.py
-          ruff format --check download.py download_with_aria.py test_*.py
+          ruff check download.py download_with_aria.py lora_manager.py test_*.py
+          ruff format --check download.py download_with_aria.py lora_manager.py test_*.py
       - name: Security scan
-        run: bandit --quiet --recursive download.py download_with_aria.py
+        run: bandit --quiet --recursive download.py download_with_aria.py lora_manager.py
+
+  ui-css:
+    # app.css is committed so pods need no Node; fail if it is stale or was
+    # edited by hand instead of rebuilt from ui/tailwind.config.js.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - name: Rebuild the LoRA Manager stylesheet
+        working-directory: ui
+        run: |
+          npm ci --no-audit --no-fund
+          npm run build
+      - name: Require the committed stylesheet to match
+        run: git diff --exit-code -- lora_manager_static/app.css
 
   live-civitai:
     if: github.event_name == 'workflow_dispatch'
