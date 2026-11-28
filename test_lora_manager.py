@@ -262,6 +262,17 @@ class ResolveCivitAITests(ManagerTestCase):
         files = result["versions"][0]["files"]
         self.assertTrue(files[0]["downloaded"])
 
+    def test_default_tick_prefers_primary_then_safetensors(self):
+        version = version_payload(20, [21, 22, 23])
+        version["files"][0]["metadata"]["format"] = "PickleTensor"
+        model = model_payload([version])
+        result = self.resolve("https://civitai.com/models/10?modelVersionId=20", model)
+        self.assertEqual(result["selectedFileIds"], [22])
+        version["files"][2]["primary"] = True
+        result = self.resolve("https://civitai.com/models/10?modelVersionId=20", model)
+        self.assertEqual(result["selectedFileIds"], [23])
+        self.assertTrue(result["versions"][0]["files"][2]["primary"])
+
     def test_checkpoints_are_refused(self):
         model = model_payload([version_payload(2, [21])], model_type="Checkpoint")
         with self.assertRaisesRegex(lm.UserError, "only downloads LoRAs"):
@@ -366,11 +377,12 @@ class LibraryTests(ManagerTestCase):
         (self.root / "sub" / "b.safetensors").write_bytes(safetensors_bytes())
         (self.root / ".civitai-1-x.part").write_bytes(b"x")
         (self.root / "notes.txt").write_text("x")
+        (self.root / "old.pt").write_bytes(b"x")
         os.symlink(self.root / "a.safetensors", self.root / "link.safetensors")
         listing = self.manager.library.list()
         self.assertEqual(
             sorted(item["path"] for item in listing["items"]),
-            ["a.safetensors", "sub/b.safetensors"],
+            ["a.safetensors", "old.pt", "sub/b.safetensors"],
         )
         self.assertTrue(all(item["pending"] for item in listing["items"]))
 

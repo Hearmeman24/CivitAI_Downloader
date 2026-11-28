@@ -131,7 +131,10 @@ python3 lora_manager.py --loras-dir /workspace/ComfyUI/models/loras --port 8190
 
 - A CivitAI model, version, download URL or AIR. When the link names exactly one
   file it downloads straight away. Otherwise the page asks which version and
-  which files to fetch. CivitAI files go through `CivitAIDownloader` unchanged,
+  which files to fetch. When a version ships several files (fp16/fp32, pruned,
+  `.safetensors` and `.pt`, or separate LoRAs), each is listed by file ID and
+  any number can be ticked; CivitAI's primary file, else the safetensors one, is
+  ticked by default. A link that names a file ID downloads exactly that file. CivitAI files go through `CivitAIDownloader` unchanged,
   so SHA-256 and exact size are verified as for the CLI. Non-LoRA models
   (checkpoints and the like) are refused.
 - A Hugging Face file link (`/blob/` links are rewritten to `/resolve/`). Set
@@ -144,7 +147,7 @@ python3 lora_manager.py --loras-dir /workspace/ComfyUI/models/loras --port 8190
 Arbitrary links are fetched over HTTPS only, and every redirect hop must resolve
 to a public address, so the page cannot be used to reach the pod's private network.
 
-**My LoRAs tab.** Lists every `.safetensors` file under the LoRA folder. Each
+**My LoRAs tab.** Lists every `.safetensors`, `.pt` and `.ckpt` file under the LoRA folder. Each
 file is hashed once and looked up on CivitAI by hash, so LoRAs that exist on
 CivitAI show their name, version, base model, trigger words (click to copy) and
 a preview, whatever their filename or where they came from. Results are cached in

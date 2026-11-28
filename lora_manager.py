@@ -41,7 +41,9 @@ import download_with_aria as dwa
 DEFAULT_PORT = 8190
 STATIC_DIR = Path(__file__).resolve().parent / "lora_manager_static"
 STATE_DIR_NAME = ".lora-manager"
-LORA_EXTENSIONS = {".safetensors"}
+# .pt/.ckpt LoRAs still exist on CivitAI (often as a second file next to the
+# .safetensors one). ComfyUI loads them, so the library lists them too.
+LORA_EXTENSIONS = {".safetensors", ".pt", ".ckpt"}
 MAX_SCAN_FILES = 5000
 MAX_SCAN_DEPTH = 6
 MAX_REQUEST_BYTES = 64 * 1024
@@ -605,6 +607,20 @@ class Library:
         return version_meta(data, (data.get("model") or {}).get("name"))
 
 
+def preferred_file(files: list[dict]) -> dict:
+    """The file to tick by default: CivitAI's primary, then safetensors, then
+    the first. Same order as CivitAIDownloader._select_version_file."""
+    for test in (
+        lambda f: f.get("primary"),
+        lambda f: f.get("format") == "SafeTensor",
+        lambda f: True,
+    ):
+        for item in files:
+            if test(item):
+                return item
+    raise UserError("This version has no downloadable files.")
+
+
 def version_meta(version: dict, model_name: str | None) -> dict:
     return {
         "found": True,
@@ -762,6 +778,7 @@ class Manager:
                         "format": metadata.get("format"),
                         "fp": metadata.get("fp"),
                         "size": metadata.get("size"),
+                        "primary": bool(item.get("primary")),
                         "downloaded": bool(sha and sha in known),
                     }
                 )
@@ -796,7 +813,9 @@ class Manager:
         elif len(files) == 1:
             chosen = files
         else:
-            chosen = [f for f in files if not f["downloaded"]][:1] or files[:1]
+            chosen = [
+                preferred_file([f for f in files if not f["downloaded"]] or files)
+            ]
         single_version = len(versions) == 1
         auto = bool(
             reference.file_id

@@ -207,12 +207,15 @@
         if (choice.files.has(file.id)) choice.files.delete(file.id); else choice.files.add(file.id);
         renderResolved();
       } });
-      const details = [file.sizeBytes ? bytes(file.sizeBytes) : null, file.format, file.fp, file.size].filter(Boolean).join(' · ');
+      const pickle = file.format && file.format !== 'SafeTensor';
+      const details = [file.sizeBytes ? bytes(file.sizeBytes) : null, file.format, file.fp, file.size,
+        file.primary && version.files.length > 1 ? 'recommended' : null].filter(Boolean).join(' · ');
       return h('label', { class: `flex items-center gap-3 p-3 rounded border cursor-pointer ${on ? 'border-primary bg-primary/10' : 'border-border hover:bg-surface-raised'}` },
         box,
         h('div', { class: 'flex flex-col min-w-0 flex-1' },
           h('span', { class: 'font-mono text-sm truncate', text: file.name, title: file.name }),
-          h('span', { class: 'text-xs text-muted-foreground', text: details })),
+          h('span', { class: 'text-xs text-muted-foreground', text: details }),
+          pickle ? h('span', { class: 'text-xs text-destructive', text: 'Pickle format: can run code when loaded. Prefer the .safetensors file.' }) : null),
         file.downloaded ? h('span', { class: `${C.chip} shrink-0`, text: 'Downloaded' }) : null);
     });
 
@@ -339,8 +342,14 @@
   }
 
   function title(item) {
-    if (item.civitai) return { name: item.civitai.modelName || item.filename, sub: item.civitai.versionName || item.filename };
-    return { name: item.filename.replace(/\.safetensors$/i, ''), sub: item.filename };
+    if (item.civitai) {
+      // Several files from one version (variants): add the file name so they differ.
+      const twins = state.library.items.filter((i) => i.civitai?.versionId === item.civitai.versionId).length;
+      const stem = item.filename.replace(/\.(safetensors|pt|ckpt)$/i, '');
+      const sub = twins > 1 ? `${item.civitai.versionName} · ${stem}` : (item.civitai.versionName || item.filename);
+      return { name: item.civitai.modelName || item.filename, sub };
+    }
+    return { name: item.filename.replace(/\.(safetensors|pt|ckpt)$/i, ''), sub: item.filename };
   }
 
   function libraryCard(item) {
