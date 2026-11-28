@@ -184,6 +184,11 @@
     area.replaceChildren(result.kind === 'civitai' ? civitaiPicker(result) : directConfirm(result));
   }
 
+  // Same order as the server's preferred_file: CivitAI's primary, then safetensors, then first.
+  function preferredFile(files) {
+    return files.find((f) => f.primary) || files.find((f) => f.format === 'SafeTensor') || files[0];
+  }
+
   function civitaiPicker(result) {
     const choice = state.choice;
     const version = result.versions.find((v) => v.id === choice.versionId) || result.versions[0];
@@ -195,7 +200,7 @@
       ? h('select', { class: C.input, 'aria-label': 'Version', onchange: (event) => {
           const next = result.versions.find((v) => String(v.id) === event.target.value);
           const fresh = next.files.filter((f) => !f.downloaded);
-          state.choice = { versionId: next.id, files: new Set((fresh.length ? fresh : next.files).slice(0, 1).map((f) => f.id)) };
+          state.choice = { versionId: next.id, files: new Set([preferredFile(fresh.length ? fresh : next.files).id]) };
           renderResolved();
         } }, result.versions.map((v, i) => h('option', { value: String(v.id), selected: v.id === version.id,
           text: [v.name, i === 0 ? 'latest' : null, v.baseModel, v.publishedAt ? ago(v.publishedAt) : null].filter(Boolean).join(' · ') })))
@@ -379,6 +384,7 @@
         } });
     } else {
       const where = item.pending ? 'Looking up on CivitAI…'
+        : item.lookupError ? "Couldn't reach CivitAI, will retry"
         : item.source === 'civitai' ? 'CivitAI · no trigger words'
         : item.source === 'huggingface' ? 'Hugging Face · no trigger words'
         : item.host ? `${item.host} · no trigger words` : 'Not on CivitAI';

@@ -401,8 +401,13 @@ class Library:
     def resolve_rel(self, rel: str) -> Path:
         candidate = (self.root / rel).resolve()
         root = self.root.resolve()
-        if root not in candidate.parents or STATE_DIR_NAME in Path(rel).parts:
-            raise UserError("That path is outside the LoRA folder.")
+        parts = Path(rel).parts
+        if (
+            root not in candidate.parents
+            or any(part.startswith(".") for part in parts)
+            or candidate.suffix.lower() not in LORA_EXTENSIONS
+        ):
+            raise UserError("Only LoRA files in the LoRA folder can be deleted.")
         if (self.root / rel).is_symlink() or not candidate.is_file():
             raise UserError("That file no longer exists.", HTTPStatus.NOT_FOUND)
         return candidate
@@ -521,6 +526,7 @@ class Library:
             "size": entry.get("size", 0),
             "mtime": entry.get("mtime_ns", 0),
             "pending": entry.get("lookup") == "pending",
+            "lookupError": entry.get("lookup") == "error",
             "source": "civitai" if found else origin.get("source", "local"),
             "host": origin.get("host"),
             "civitai": (
@@ -571,7 +577,13 @@ class Library:
             path = self.root / rel
             try:
                 sha = sha256_file(path)
-            except OSError:
+            except OSError as exc:
+                log("hash-failed", path=rel, message=dwa.redact(exc))
+                with self.lock:
+                    current = self.index.get(rel)
+                    if current:
+                        current["lookup"] = "error"
+                        self._save()
                 return
         status = "done"
         if self.read_meta(sha) is None:
@@ -945,9 +957,8 @@ class Manager:
     def retry(self, job_id: str) -> list[dict]:
         with self.jobs_lock:
             job = self.jobs.get(job_id)
-        if job is None or job.status != "failed":
-            raise UserError("Only failed downloads can be retried.")
-        with self.jobs_lock:
+            if job is None or job.status != "failed":
+                raise UserError("Only failed downloads can be retried.")
             job.status, job.error, job.bytes_done, job.speed = "queued", None, 0, 0.0
         self.queue.put(job.id)
         return [job.public()]
@@ -1051,19 +1062,57 @@ class Manager:
     def run_direct(self, job: Job) -> None:
         url = job.request["url"]
         filename = safe_filename(job.request["filename"])
-        key = hashlib.sha256(url.split("?")[0].encode("utf-8")).hexdigest()[:16]
+        # One staging file per exact link and target name, so two files served
+        # from the same path (different query) never share a partial.
+        key = hashlib.sha256(f"{url}\0{filename}".encode()).hexdigest()[:16]
         staging = self.loras_dir / f".lora-manager-{key}.part"
+        validator_path = self.loras_dir / f".lora-manager-{key}.validator"
         self.loras_dir.mkdir(parents=True, exist_ok=True)
-        if staging.is_symlink():
+        if staging.is_symlink() or validator_path.is_symlink():
             raise UserError("Unsafe staging file.")
 
         offset = staging.stat().st_size if staging.exists() else 0
-        headers = {"Range": f"bytes={offset}-"} if offset else {}
-        response = open_public(self.session, url, headers)
+        validator = ""
+        if offset:
+            try:
+                validator = validator_path.read_text(encoding="utf-8").strip()
+            except OSError:
+                validator = ""
+            if not validator:
+                offset = 0  # nothing proves the server still has the same file
+        headers = {}
+        if offset:
+            # If-Range: the server sends the rest only if the file is unchanged,
+            # otherwise the whole file (200), and we start over.
+            headers = {"Range": f"bytes={offset}-", "If-Range": validator}
+        try:
+            response = open_public(self.session, url, headers)
+        except UserError as exc:
+            if not offset or "HTTP 416" not in str(exc):
+                raise
+            # The partial is larger than the file now is: discard and restart.
+            offset = 0
+            response = open_public(self.session, url, {})
         try:
             if offset and response.status_code != 206:
-                offset = 0  # server ignored the range; start over
+                offset = 0  # file changed or range ignored; start over
             size = total_size(response)
+            if size is not None and offset > size:
+                offset = 0
+                response.close()
+                response = open_public(self.session, url, {})
+                size = total_size(response)
+            etag = response.headers.get("ETag") or ""
+            # If-Range needs a strong ETag; otherwise use Last-Modified.
+            new_validator = (
+                etag
+                if etag and not etag.startswith("W/")
+                else response.headers.get("Last-Modified")
+            )
+            if new_validator:
+                validator_path.write_text(new_validator, encoding="utf-8")
+            else:
+                validator_path.unlink(missing_ok=True)
             job.bytes_total = size or job.bytes_total
             if size:
                 free = shutil.disk_usage(self.loras_dir).free
@@ -1087,10 +1136,17 @@ class Manager:
             response.close()
 
         actual = staging.stat().st_size
-        if size and actual != size:
+        if size and actual > size:
+            staging.unlink(missing_ok=True)
+            validator_path.unlink(missing_ok=True)
+            raise UserError(
+                "The download came out larger than expected. Retry to start over."
+            )
+        if size and actual < size:
             raise UserError(
                 f"Download stopped early ({actual} of {size} bytes). Retry to resume."
             )
+        validator_path.unlink(missing_ok=True)
         try:
             header = validate_safetensors_file(staging)
         except UserError:
@@ -1162,13 +1218,14 @@ class Handler(BaseHTTPRequestHandler):
     def _body(self) -> dict:
         # Requiring a JSON content type makes cross-site form posts impossible:
         # browsers must preflight it, and this server never answers preflights.
+        # (No Origin/Host comparison: RunPod's proxy may forward a different
+        # Host than the browser's Origin, which would refuse every request.)
         if "application/json" not in (self.headers.get("Content-Type") or ""):
             raise UserError("Expected JSON.", HTTPStatus.UNSUPPORTED_MEDIA_TYPE)
-        origin = self.headers.get("Origin")
-        host = self.headers.get("Host", "")
-        if origin and urlparse(origin).netloc != host:
-            raise UserError("Cross-site request refused.", HTTPStatus.FORBIDDEN)
-        length = int(self.headers.get("Content-Length") or 0)
+        raw_length = (self.headers.get("Content-Length") or "0").strip()
+        if not raw_length.isdigit():
+            raise UserError("Invalid Content-Length.")
+        length = int(raw_length)
         if length > MAX_REQUEST_BYTES:
             raise UserError("Request too large.", HTTPStatus.REQUEST_ENTITY_TOO_LARGE)
         try:

@@ -327,7 +327,10 @@ class DirectDownloadTests(ManagerTestCase):
 
         def fake_open(session, url, headers=None):
             calls.append(headers or {})
-            return responses.pop(0)
+            item = responses.pop(0)
+            if isinstance(item, Exception):
+                raise item
+            return item
 
         with mock.patch.object(lm, "open_public", fake_open):
             self.manager.run_direct(job)
@@ -346,10 +349,20 @@ class DirectDownloadTests(ManagerTestCase):
         self.assertEqual(entry["sha256"], lm.sha256_file(target))
         self.assertEqual(list(self.root.glob(".lora-manager-*.part")), [])
 
-    def test_interrupted_download_resumes_with_range(self):
+    def staging(self, filename="mira.safetensors", url=None):
+        key = lm.hashlib.sha256(f"{url or self.url}\0{filename}".encode()).hexdigest()[
+            :16
+        ]
+        return (
+            self.root / f".lora-manager-{key}.part",
+            self.root / f".lora-manager-{key}.validator",
+        )
+
+    def test_interrupted_download_resumes_with_if_range(self):
         body = safetensors_bytes()
-        key = lm.hashlib.sha256(self.url.split("?")[0].encode()).hexdigest()[:16]
-        (self.root / f".lora-manager-{key}.part").write_bytes(body[:10])
+        part, validator = self.staging()
+        part.write_bytes(body[:10])
+        validator.write_text('"etag-1"')
         _, calls = self.run_job(
             [
                 FakeResponse(
@@ -359,8 +372,56 @@ class DirectDownloadTests(ManagerTestCase):
                 )
             ]
         )
-        self.assertEqual(calls[0], {"Range": "bytes=10-"})
+        self.assertEqual(calls[0], {"Range": "bytes=10-", "If-Range": '"etag-1"'})
         self.assertEqual((self.root / "mira.safetensors").read_bytes(), body)
+        self.assertFalse(validator.exists())
+
+    def test_changed_file_restarts_instead_of_splicing(self):
+        body = safetensors_bytes()
+        part, validator = self.staging()
+        part.write_bytes(b"OLD-FILE-BYTES")
+        validator.write_text('"etag-old"')
+        # If-Range mismatch: the server sends the whole new file with 200.
+        _, calls = self.run_job([FakeResponse(body, 200, {"ETag": '"etag-new"'})])
+        self.assertIn("If-Range", calls[0])
+        self.assertEqual((self.root / "mira.safetensors").read_bytes(), body)
+
+    def test_partial_without_validator_is_not_resumed(self):
+        body = safetensors_bytes()
+        part, _ = self.staging()
+        part.write_bytes(b"UNKNOWN")
+        _, calls = self.run_job([FakeResponse(body)])
+        self.assertEqual(calls[0], {})
+        self.assertEqual((self.root / "mira.safetensors").read_bytes(), body)
+
+    def test_links_differing_only_by_query_do_not_share_a_partial(self):
+        self.assertNotEqual(
+            self.staging(url="https://cdn.example.com/dl?id=1")[0],
+            self.staging(url="https://cdn.example.com/dl?id=2")[0],
+        )
+
+    def test_range_not_satisfiable_discards_partial_and_restarts(self):
+        body = safetensors_bytes()
+        part, validator = self.staging()
+        part.write_bytes(b"x" * (len(body) + 50))
+        validator.write_text('"etag-1"')
+        _, calls = self.run_job(
+            [lm.UserError("The server answered HTTP 416."), FakeResponse(body)]
+        )
+        self.assertEqual(calls[1], {})
+        self.assertEqual((self.root / "mira.safetensors").read_bytes(), body)
+
+    def test_oversized_result_is_discarded(self):
+        body = safetensors_bytes()
+        with self.assertRaisesRegex(lm.UserError, "larger than expected"):
+            self.run_job(
+                [
+                    FakeResponse(
+                        body + b"extra", headers={"Content-Length": str(len(body))}
+                    )
+                ]
+            )
+        self.assertEqual(list(self.root.glob(".lora-manager-*")), [])
 
     def test_short_transfer_fails_and_keeps_partial_for_retry(self):
         body = safetensors_bytes()
@@ -436,6 +497,27 @@ class LibraryTests(ManagerTestCase):
             self.manager.library.enrich_pending()
         get.assert_not_called()
 
+    def test_hash_failure_is_an_error_not_pending_forever(self):
+        (self.root / "a.safetensors").write_bytes(safetensors_bytes())
+        self.manager.library.list()
+        with mock.patch.object(
+            lm, "sha256_file", side_effect=PermissionError("denied")
+        ):
+            self.manager.library.enrich_pending()
+        item = self.manager.library.list()["items"][0]
+        self.assertFalse(item["pending"])
+        self.assertTrue(item["lookupError"])
+
+    def test_retry_queues_a_failed_job_once(self):
+        job = lm.Job(
+            id="b" * 12, kind="direct", filename="x", request={}, status="failed"
+        )
+        self.manager.jobs[job.id] = job
+        self.manager.retry(job.id)
+        with self.assertRaises(lm.UserError):
+            self.manager.retry(job.id)
+        self.assertEqual(self.manager.queue.qsize(), 1)
+
     def test_unknown_hash_is_remembered_as_not_found(self):
         (self.root / "a.safetensors").write_bytes(safetensors_bytes())
         self.manager.library.list()
@@ -462,10 +544,16 @@ class LibraryTests(ManagerTestCase):
         outside.write_bytes(b"x")
         os.symlink(outside, self.root / "link.safetensors")
         library = self.manager.library
+        (self.root / ".civitai-1-abc.part").write_bytes(b"x")
+        (self.root / "notes.txt").write_bytes(b"x")
+        (self.root / ".hidden.safetensors").write_bytes(b"x")
         for bad in (
             "../outside.safetensors",
             "link.safetensors",
             ".lora-manager/index.json",
+            ".civitai-1-abc.part",
+            "notes.txt",
+            ".hidden.safetensors",
         ):
             with self.assertRaises(lm.UserError):
                 library.delete(bad)
@@ -517,17 +605,34 @@ class HttpTests(ManagerTestCase):
         self.assertEqual(json.loads(data)["token"], "env")
         self.assertNotIn(b"secret-token", data)
 
-    def test_writes_require_json_and_same_origin(self):
+    def test_writes_require_json_and_a_sane_length(self):
         status, _ = self.request("POST", "/api/token", "token=x")
         self.assertEqual(status, 415)
+        self.assertEqual(self.manager.session_token, "")
+        for bad in ("-1", "abc"):
+            connection = http.client.HTTPConnection("127.0.0.1", self.port, timeout=5)
+            connection.putrequest("POST", "/api/token")
+            connection.putheader("Content-Type", "application/json")
+            connection.putheader("Content-Length", bad)
+            connection.endheaders()
+            response = connection.getresponse()
+            self.assertEqual(response.status, 400, bad)
+            connection.close()
+
+    def test_proxy_origin_differing_from_host_is_accepted(self):
+        # Behind RunPod's proxy the browser's Origin is the proxy host while
+        # the server may see another Host; that must not block the page.
         status, _ = self.request(
             "POST",
             "/api/token",
-            json.dumps({"token": "x"}),
-            {"Content-Type": "application/json", "Origin": "https://evil.example"},
+            json.dumps({"token": "abc123"}),
+            {
+                "Content-Type": "application/json",
+                "Origin": "https://podid-8190.proxy.runpod.net",
+            },
         )
-        self.assertEqual(status, 403)
-        self.assertEqual(self.manager.session_token, "")
+        self.assertEqual(status, 200)
+        self.assertEqual(self.manager.session_token, "abc123")
 
     def test_static_files_and_traversal(self):
         status, data = self.request("GET", "/")
