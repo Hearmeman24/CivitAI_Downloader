@@ -262,6 +262,28 @@ class ResolveCivitAITests(ManagerTestCase):
         files = result["versions"][0]["files"]
         self.assertTrue(files[0]["downloaded"])
 
+    def test_full_air_with_base_model_and_type_prefix(self):
+        model = model_payload([version_payload(20, [21, 22])])
+        for link in (
+            "urn:air:krea2:lora:civitai:10@20+22",
+            "  URN:AIR:KREA2:LORA:CIVITAI:10@20+22  ",
+        ):
+            result = self.resolve(link, model)
+            self.assertTrue(result["autoStart"], link)
+            self.assertEqual(result["selectedFileIds"], [22], link)
+        with self.assertRaisesRegex(lm.UserError, "does not belong"):
+            self.resolve("urn:air:krea2:lora:civitai:10@20+99", model)
+
+    def test_air_whose_model_and_version_disagree_is_refused(self):
+        version = version_payload(20, [21])  # owned by model 10
+        model = model_payload([version])
+        with self.assertRaisesRegex(lm.UserError, "belongs to model 10, not model 77"):
+            self.resolve("urn:air:krea2:lora:civitai:77@20+21", model, [version])
+        with self.assertRaisesRegex(lm.UserError, "belongs to model 10, not model 77"):
+            self.resolve(
+                "https://civitai.com/models/77?modelVersionId=20", model, [version]
+            )
+
     def test_default_tick_prefers_primary_then_safetensors(self):
         version = version_payload(20, [21, 22, 23])
         version["files"][0]["metadata"]["format"] = "PickleTensor"

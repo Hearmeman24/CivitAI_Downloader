@@ -720,11 +720,19 @@ class Manager:
         try:
             version_data = None
             model_id = reference.model_id
-            if reference.kind in {"version", "air"} and not model_id:
+            if reference.kind in {"version", "air"}:
+                # Always ask CivitAI which model owns the version, so an AIR or
+                # URL whose model and version disagree is caught, not guessed.
                 version_data = civitai._fetch_version(reference.version_id)
                 if version_data is None:
                     raise UserError("CivitAI could not find that model version.")
-                model_id = str(version_data.get("modelId") or "")
+                owner = str(version_data.get("modelId") or "")
+                if model_id and owner and owner != model_id:
+                    raise UserError(
+                        f"Version {reference.version_id} belongs to model {owner}, "
+                        f"not model {model_id}. Check the link or AIR."
+                    )
+                model_id = owner or model_id
             elif reference.kind == "auto":
                 version_data = civitai._fetch_version(reference.version_id)
                 model_guess = civitai._fetch_model(reference.version_id)
