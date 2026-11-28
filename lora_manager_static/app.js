@@ -309,7 +309,12 @@
           h('div', { class: 'flex items-center gap-3 min-w-0' }, name,
             h('span', { class: 'text-sm text-muted-foreground shrink-0', text: [pct === null ? 'Starting…' : `${pct}%`, speed].filter(Boolean).join(' · ') })),
           h('div', { class: 'h-1 rounded-full bg-surface-raised overflow-hidden' },
-            h('div', { class: 'h-full bg-primary transition-all', style: `width:${pct || 0}%` })));
+            (() => {
+              // Set through CSSOM: the Content-Security-Policy blocks style attributes.
+              const bar = h('div', { class: 'h-full bg-primary transition-all' });
+              bar.style.width = `${pct || 0}%`;
+              return bar;
+            })()));
       }
       if (job.status === 'failed') {
         return h('div', { class: `${C.card} p-4 flex flex-col gap-1 min-w-0` },

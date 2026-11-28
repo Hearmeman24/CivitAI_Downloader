@@ -50,6 +50,21 @@ MAX_REQUEST_BYTES = 64 * 1024
 MAX_SAFETENSORS_HEADER = 100 * 1024 * 1024
 MAX_REDIRECTS = 8
 MAX_JOBS_KEPT = 50
+# The page has no login, so cap what anyone holding the URL can pile up, and
+# keep headroom on the (persistent, paid) network volume.
+MAX_ACTIVE_JOBS = 20
+FREE_SPACE_HEADROOM = 1024 * 1024 * 1024
+CONTENT_SECURITY_POLICY = (
+    "default-src 'none'; script-src 'self'; connect-src 'self'; "
+    "style-src 'self' https://fonts.googleapis.com; "
+    "font-src https://fonts.gstatic.com; "
+    # image.civitai.com redirects to CDN hosts such as blobs-b2.civitai.com.
+    "img-src 'self' data: https://*.civitai.com; "
+    "frame-ancestors 'self'; base-uri 'none'; form-action 'self'"
+)
+# Signed links (LoRA Trainer purchases, S3/GCS/CDN URLs) carry their secret in
+# the query string. Any "?key=value..." run is dropped from text shown or logged.
+_QUERY_RE = re.compile(r"\?[^\s'\"()<>]*=[^\s'\"()<>]*")
 DOWNLOAD_CHUNK = 1024 * 1024
 LOOKUP_RETRY_SECONDS = 600
 PREVIEW_PARAMS = "anim=false,width=450"
@@ -77,13 +92,19 @@ class UserError(Exception):
 # ---------------------------------------------------------------------------
 
 
+def scrub(value: object) -> str:
+    """Redact tokens and drop query strings, which may hold link signatures."""
+    return _QUERY_RE.sub("?…", dwa.redact(value))
+
+
 def log(event: str, **fields: object) -> None:
+    fields = {key: scrub(value) for key, value in fields.items()}
     dwa.StructuredLogger(sys.stdout).info(f"lora-manager.{event}", **fields)
 
 
 def human_error(exc: BaseException) -> str:
     """Turn downloader and network failures into one actionable sentence."""
-    text = dwa.redact(exc)
+    text = scrub(exc)
     if re.search(r"\b401\b|unauthori", text, re.IGNORECASE):
         return (
             "CivitAI refused the token (HTTP 401). Check it in your CivitAI "
@@ -555,7 +576,7 @@ class Library:
             try:
                 self.enrich_pending()
             except Exception as exc:  # noqa: BLE001 - keep the worker alive
-                log("enrich-error", message=dwa.redact(exc))
+                log("enrich-error", message=exc)
 
     def enrich_pending(self) -> None:
         with self.lock:
@@ -578,7 +599,7 @@ class Library:
             try:
                 sha = sha256_file(path)
             except OSError as exc:
-                log("hash-failed", path=rel, message=dwa.redact(exc))
+                log("hash-failed", path=rel, message=exc)
                 with self.lock:
                     current = self.index.get(rel)
                     if current:
@@ -590,7 +611,7 @@ class Library:
             try:
                 self.write_meta(sha, self.lookup_hash(sha))
             except (requests.RequestException, ValueError) as exc:
-                log("lookup-failed", path=rel, message=dwa.redact(exc))
+                log("lookup-failed", path=rel, message=exc)
                 status = "error"
         with self.lock:
             current = self.index.get(rel)
@@ -946,6 +967,14 @@ class Manager:
         else:
             raise UserError("Unknown download type.")
         with self.jobs_lock:
+            active = sum(
+                1 for j in self.jobs.values() if j.status in {"queued", "running"}
+            )
+            if active + len(jobs) > MAX_ACTIVE_JOBS:
+                raise UserError(
+                    f"Too many downloads waiting ({active}). Let some finish first.",
+                    HTTPStatus.TOO_MANY_REQUESTS,
+                )
             for job in jobs:
                 self.jobs[job.id] = job
             self._trim()
@@ -1014,6 +1043,7 @@ class Manager:
         resource = civitai.resolve_identifier(air)
         job.filename = resource.filename
         job.bytes_total = resource.size_bytes
+        self._require_space(resource.size_bytes)
         done = threading.Event()
         watcher = threading.Thread(
             target=self._watch_staging,
@@ -1115,9 +1145,7 @@ class Manager:
                 validator_path.unlink(missing_ok=True)
             job.bytes_total = size or job.bytes_total
             if size:
-                free = shutil.disk_usage(self.loras_dir).free
-                if free < size - offset + dwa.DISK_RESERVE_BYTES:
-                    raise UserError("Not enough disk space on the pod for this file.")
+                self._require_space(size - offset)
             mode = "ab" if offset else "wb"
             job.bytes_done = offset
             window_bytes, window_start = 0, time.monotonic()
@@ -1171,6 +1199,14 @@ class Manager:
             job.note = "Saved, but it does not look like a LoRA"
         self.library.record(target, sha, self._origin(url))
 
+    def _require_space(self, needed: int) -> None:
+        free = shutil.disk_usage(self.loras_dir).free
+        if free < max(0, needed) + FREE_SPACE_HEADROOM:
+            raise UserError(
+                "Not enough disk space: the pod keeps at least 1 GB free after "
+                "each download."
+            )
+
     @staticmethod
     def _origin(url: str) -> dict:
         host = (urlparse(url).hostname or "").lower().removeprefix("www.")
@@ -1205,6 +1241,7 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("Referrer-Policy", "no-referrer")
         self.send_header("X-Frame-Options", "SAMEORIGIN")
+        self.send_header("Content-Security-Policy", CONTENT_SECURITY_POLICY)
         self.end_headers()
         if self.command != "HEAD":
             self.wfile.write(body)
@@ -1216,11 +1253,20 @@ class Handler(BaseHTTPRequestHandler):
         self._json({"error": message}, status)
 
     def _body(self) -> dict:
-        # Requiring a JSON content type makes cross-site form posts impossible:
-        # browsers must preflight it, and this server never answers preflights.
-        # (No Origin/Host comparison: RunPod's proxy may forward a different
-        # Host than the browser's Origin, which would refuse every request.)
-        if "application/json" not in (self.headers.get("Content-Type") or ""):
+        # Cross-site protection that works behind RunPod's proxy (which may
+        # forward a Host different from the browser's Origin):
+        # 1. Browsers label every request with Sec-Fetch-Site. Only the page
+        #    itself ("same-origin") may write. "same-site" is refused too, since
+        #    other pods share the proxy.runpod.net domain.
+        # 2. The media type must be exactly application/json. Browsers send
+        #    that cross-site only after a CORS preflight, which this server
+        #    never answers. A substring check is not enough:
+        #    "text/plain; x=application/json" needs no preflight.
+        fetch_site = (self.headers.get("Sec-Fetch-Site") or "").strip().lower()
+        if fetch_site and fetch_site not in {"same-origin", "none"}:
+            raise UserError("Cross-site request refused.", HTTPStatus.FORBIDDEN)
+        media_type = (self.headers.get("Content-Type") or "").split(";", 1)[0]
+        if media_type.strip().lower() != "application/json":
             raise UserError("Expected JSON.", HTTPStatus.UNSUPPORTED_MEDIA_TYPE)
         raw_length = (self.headers.get("Content-Length") or "0").strip()
         if not raw_length.isdigit():
@@ -1282,7 +1328,7 @@ class Handler(BaseHTTPRequestHandler):
         except UserError as exc:
             return self._error(str(exc), exc.status)
         except Exception as exc:  # noqa: BLE001 - never leak a traceback to the page
-            log("request-error", path=path, message=dwa.redact(exc))
+            log("request-error", path=path, message=exc)
             return self._error(human_error(exc), HTTPStatus.INTERNAL_SERVER_ERROR)
 
     def _static(self, path: str) -> None:

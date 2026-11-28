@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import http.client
+import io
 import json
 import os
 import socket
@@ -192,11 +193,26 @@ class HelperTests(unittest.TestCase):
             lm.open_public(session, "https://public.example/a.safetensors")
         self.assertEqual(session.get.call_count, 1)
 
+    def test_signed_links_never_reach_errors_or_logs(self):
+        message = lm.human_error(
+            RuntimeError(
+                "Max retries exceeded with url: /lora/mira.safetensors"
+                "?sig=SECRET1&expires=9 (https://cdn.x/a?X-Goog-Signature=SECRET2)"
+            )
+        )
+        self.assertNotIn("SECRET", message)
+        self.assertIn("/lora/mira.safetensors?…", message)
+        self.assertEqual(lm.scrub("Is the pod running?"), "Is the pod running?")
+        buffer = io.StringIO()
+        with mock.patch("sys.stdout", buffer):
+            lm.log("failed", message="https://x/y.safetensors?token=abc&sig=SECRET3")
+        self.assertNotIn("SECRET3", buffer.getvalue())
+
     def test_human_errors(self):
         self.assertIn("token", lm.human_error(RuntimeError("HTTP 401 Unauthorized")))
         self.assertIn("403", lm.human_error(RuntimeError("returned HTTP 403")))
-        self.assertIn(
-            "***",
+        self.assertNotIn(
+            "supersecret",
             lm.human_error(RuntimeError("https://x/?token=supersecret failed")),
         )
 
@@ -448,6 +464,18 @@ class DirectDownloadTests(ManagerTestCase):
         self.assertEqual(job.filename, "mira_1.safetensors")
         self.assertEqual((self.root / "mira.safetensors").read_bytes(), body)
 
+    def test_download_refused_without_free_space_headroom(self):
+        body = safetensors_bytes()
+        usage = mock.Mock(free=len(body) + 10)
+        with (
+            mock.patch.object(lm.shutil, "disk_usage", return_value=usage),
+            self.assertRaisesRegex(lm.UserError, "disk space"),
+        ):
+            self.run_job(
+                [FakeResponse(body, headers={"Content-Length": str(len(body))})]
+            )
+        self.assertFalse((self.root / "mira.safetensors").exists())
+
     def test_non_lora_is_saved_with_a_warning(self):
         job, _ = self.run_job([FakeResponse(safetensors_bytes(("bert.weight",)))])
         self.assertIn("does not look like a LoRA", job.note)
@@ -507,6 +535,18 @@ class LibraryTests(ManagerTestCase):
         item = self.manager.library.list()["items"][0]
         self.assertFalse(item["pending"])
         self.assertTrue(item["lookupError"])
+
+    def test_active_download_queue_is_capped(self):
+        request = {
+            "kind": "civitai",
+            "modelId": 10,
+            "versionId": 20,
+            "files": [{"id": 21, "name": "a.safetensors"}],
+        }
+        for _ in range(lm.MAX_ACTIVE_JOBS):
+            self.manager.enqueue(request)
+        with self.assertRaisesRegex(lm.UserError, "Too many downloads"):
+            self.manager.enqueue(request)
 
     def test_retry_queues_a_failed_job_once(self):
         job = lm.Job(
@@ -618,6 +658,46 @@ class HttpTests(ManagerTestCase):
             response = connection.getresponse()
             self.assertEqual(response.status, 400, bad)
             connection.close()
+
+    def test_cross_site_requests_are_refused(self):
+        body = json.dumps({"token": "attacker"})
+        # A media type that only contains application/json needs no preflight.
+        for content_type in ("text/plain; x=application/json", "text/plain"):
+            status, _ = self.request(
+                "POST", "/api/token", body, {"Content-Type": content_type}
+            )
+            self.assertEqual(status, 415, content_type)
+        for site in ("cross-site", "same-site"):
+            status, _ = self.request(
+                "POST",
+                "/api/token",
+                body,
+                {"Content-Type": "application/json", "Sec-Fetch-Site": site},
+            )
+            self.assertEqual(status, 403, site)
+        self.assertEqual(self.manager.session_token, "")
+        status, _ = self.request(
+            "POST",
+            "/api/token",
+            json.dumps({"token": "mine"}),
+            {
+                "Content-Type": "application/json; charset=utf-8",
+                "Sec-Fetch-Site": "same-origin",
+            },
+        )
+        self.assertEqual(status, 200)
+        self.assertEqual(self.manager.session_token, "mine")
+
+    def test_security_headers(self):
+        connection = http.client.HTTPConnection("127.0.0.1", self.port, timeout=5)
+        connection.request("GET", "/")
+        response = connection.getresponse()
+        response.read()
+        policy = response.getheader("Content-Security-Policy")
+        connection.close()
+        self.assertIn("script-src 'self'", policy)
+        self.assertIn("frame-ancestors 'self'", policy)
+        self.assertNotIn("unsafe-inline", policy)
 
     def test_proxy_origin_differing_from_host_is_accepted(self):
         # Behind RunPod's proxy the browser's Origin is the proxy host while
