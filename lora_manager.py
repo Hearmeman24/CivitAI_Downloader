@@ -61,6 +61,8 @@ CONTENT_SECURITY_POLICY = (
     # image.civitai.com redirects to CDN hosts such as blobs-b2.civitai.com.
     # hearmemanai.com serves the logo and favicon (no binaries in the runtime repo).
     "img-src 'self' data: https://*.civitai.com https://hearmemanai.com; "
+    # Muted preview loops in the details window come from CivitAI's CDN.
+    "media-src https://*.civitai.com; "
     "frame-ancestors 'self'; base-uri 'none'; form-action 'self'"
 )
 # Signed links (LoRA Trainer purchases, S3/GCS/CDN URLs) carry their secret in
@@ -69,6 +71,9 @@ _QUERY_RE = re.compile(r"\?[^\s'\"()<>]*=[^\s'\"()<>]*")
 DOWNLOAD_CHUNK = 1024 * 1024
 LOOKUP_RETRY_SECONDS = 600
 PREVIEW_PARAMS = "anim=false,width=450"
+MAX_GALLERY_ITEMS = 12
+MAX_DESCRIPTION_CHARS = 60_000
+MAX_DETAILS_HEADER = 16 * 1024 * 1024
 HF_HOSTS = {"huggingface.co", "hf.co"}
 STATIC_TYPES = {
     ".html": "text/html; charset=utf-8",
@@ -149,6 +154,108 @@ def preview_url(url: str | None) -> str | None:
     # Keep the original filename: the CDN serves a still JPEG for an .mp4 name
     # with anim=false, but the full video when the extension is changed.
     return f"https://image.civitai.com{'/'.join(parts)}"
+
+
+def civitai_media_url(url: str | None, params: str) -> str | None:
+    """Rewrite a CivitAI image/video URL to the given CDN size parameters."""
+    if not url:
+        return None
+    parsed = urlparse(url)
+    if parsed.scheme != "https" or parsed.hostname != "image.civitai.com":
+        return None
+    parts = parsed.path.split("/")
+    if len(parts) == 5:
+        parts[3] = params
+    elif len(parts) == 4:
+        parts.insert(3, params)
+    else:
+        return None
+    return f"https://image.civitai.com{'/'.join(parts)}"
+
+
+def gallery(images: list | None, limit: int = MAX_GALLERY_ITEMS) -> list[dict]:
+    """Small images and muted video loops for the details window, least explicit
+    first (the same order the preview uses)."""
+    ranked = sorted(
+        (image for image in images or [] if isinstance(image, dict)),
+        key=lambda image: image.get("nsfwLevel") or 0,
+    )
+    media = []
+    for image in ranked:
+        url = image.get("url")
+        poster = civitai_media_url(url, PREVIEW_PARAMS)
+        if not poster:
+            continue
+        if image.get("type") == "video":
+            src = civitai_media_url(url, "width=450,optimized=true")
+            media.append({"type": "video", "src": src, "poster": poster})
+        else:
+            media.append({"type": "image", "src": civitai_media_url(url, "width=450")})
+        if len(media) >= limit:
+            break
+    return media
+
+
+TRAINING_KEYS = {
+    # kohya-ss / sd-scripts
+    "ss_base_model_version": "Base model",
+    "ss_network_module": "Network",
+    "ss_network_dim": "Rank",
+    "ss_network_alpha": "Alpha",
+    "ss_resolution": "Resolution",
+    "ss_num_epochs": "Epochs",
+    "ss_steps": "Steps",
+    "ss_output_name": "Output name",
+    # ModelSpec / ai-toolkit and others
+    "modelspec.title": "Title",
+    "modelspec.architecture": "Architecture",
+    "modelspec.trigger_phrase": "Trigger phrase",
+    "modelspec.description": "Description",
+    "software": "Trained with",
+}
+
+
+def training_metadata(path: Path) -> dict:
+    """Readable training facts from a safetensors __metadata__ block, if any."""
+    if path.suffix.lower() != ".safetensors":
+        return {}
+    try:
+        with path.open("rb") as handle:
+            length = header_length(handle.read(8))
+            if length > MAX_DETAILS_HEADER:
+                return {}
+            header = parse_safetensors_header(
+                struct.pack("<Q", length) + handle.read(length)
+            )
+    except (OSError, UserError):
+        return {}
+    raw = header.get("__metadata__")
+    if not isinstance(raw, dict):
+        return {}
+    facts = []
+    for key, label in TRAINING_KEYS.items():
+        value = raw.get(key)
+        if isinstance(value, str) and value.strip() and value.strip() != "None":
+            facts.append({"label": label, "value": value.strip()[:300]})
+    tags: dict[str, int] = {}
+    try:
+        frequency = json.loads(raw.get("ss_tag_frequency") or "{}")
+        for bucket in frequency.values() if isinstance(frequency, dict) else []:
+            for tag, count in (bucket or {}).items():
+                if isinstance(count, int):
+                    tags[str(tag).strip()] = tags.get(str(tag).strip(), 0) + count
+    except ValueError:
+        pass
+    top = [tag for tag, _ in sorted(tags.items(), key=lambda kv: -kv[1]) if tag][:20]
+    return {"facts": facts, "tags": top} if facts or top else {}
+
+
+def trigger_phrase(path: Path) -> str | None:
+    """The trigger phrase a trainer stored in the file, for LoRAs not on CivitAI."""
+    for fact in training_metadata(path).get("facts", []):
+        if fact["label"] == "Trigger phrase":
+            return fact["value"]
+    return None
 
 
 def first_preview(images: list | None) -> str | None:
@@ -429,7 +536,7 @@ class Library:
             or any(part.startswith(".") for part in parts)
             or candidate.suffix.lower() not in LORA_EXTENSIONS
         ):
-            raise UserError("Only LoRA files in the LoRA folder can be deleted.")
+            raise UserError("That is not a LoRA file in the LoRA folder.")
         if (self.root / rel).is_symlink() or not candidate.is_file():
             raise UserError("That file no longer exists.", HTTPStatus.NOT_FOUND)
         return candidate
@@ -521,6 +628,11 @@ class Library:
                     }
                     self.index[rel] = entry
                     changed = True
+                if "trigger" not in entry:
+                    # Read once per file version (the entry resets when the
+                    # file changes): a trainer's trigger phrase, if it set one.
+                    entry["trigger"] = trigger_phrase(path)
+                    changed = True
                 meta = self.read_meta(entry.get("sha256"))
                 items.append(self._item(rel, entry, meta))
             for rel in list(self.index):
@@ -549,6 +661,7 @@ class Library:
             "mtime": entry.get("mtime_ns", 0),
             "pending": entry.get("lookup") == "pending",
             "lookupError": entry.get("lookup") == "error",
+            "trigger": entry.get("trigger"),
             "source": "civitai" if found else origin.get("source", "local"),
             "host": origin.get("host"),
             "civitai": (
@@ -568,6 +681,79 @@ class Library:
                 else None
             ),
         }
+
+    # -- details window ----------------------------------------------------
+    def details(self, rel: str) -> dict:
+        """Everything the "See more" window shows for one file. CivitAI extras
+        (gallery, descriptions) are fetched once and cached beside the meta."""
+        path = self.resolve_rel(rel)
+        key = self.rel(path)
+        with self.lock:
+            entry = dict(self.index.get(key) or {})
+        meta = self.read_meta(entry.get("sha256"))
+        item = self._item(key, entry, meta) if entry else None
+        result = {
+            "file": {
+                "path": key,
+                "filename": path.name,
+                "size": path.stat().st_size,
+                "source": (item or {}).get("source", "local"),
+                "host": (item or {}).get("host"),
+            },
+            "civitai": (item or {}).get("civitai"),
+            "training": training_metadata(path),
+            "extras": None,
+            "extrasError": None,
+        }
+        sha = entry.get("sha256")
+        if result["civitai"] and sha:
+            try:
+                result["extras"] = self.civitai_extras(sha, meta)
+            except (requests.RequestException, ValueError, TypeError) as exc:
+                log("details-failed", path=key, message=exc)
+                result["extrasError"] = "Couldn't load details from CivitAI. Try again."
+        return result
+
+    def civitai_extras(self, sha: str, meta: dict) -> dict:
+        cache = self.meta_dir / f"{sha}.details.json"
+        try:
+            return json.loads(cache.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            pass
+        token = self.token_fn()
+        headers = {"Authorization": f"Bearer {token}"} if token else {}
+
+        def fetch(path: str) -> dict:
+            response = self.session.get(
+                f"{dwa.CIVITAI_API_BASE}/v1/{path}",
+                headers=headers,
+                timeout=dwa.HTTP_TIMEOUT,
+            )
+            try:
+                response.raise_for_status()
+                data = response.json()
+            finally:
+                response.close()
+            if not isinstance(data, dict):
+                raise TypeError("unexpected CivitAI response")
+            return data
+
+        version = fetch(f"model-versions/{int(meta['versionId'])}")
+        model = fetch(f"models/{int(meta['modelId'])}")
+        extras = {
+            "media": gallery(version.get("images")),
+            "versionDescription": str(version.get("description") or "")[
+                :MAX_DESCRIPTION_CHARS
+            ],
+            "description": str(model.get("description") or "")[:MAX_DESCRIPTION_CHARS],
+            "creator": (model.get("creator") or {}).get("username"),
+            "downloads": (model.get("stats") or {}).get("downloadCount"),
+        }
+        self.meta_dir.mkdir(parents=True, exist_ok=True)
+        tmp = cache.with_suffix(".tmp")
+        tmp.write_text(json.dumps(extras), encoding="utf-8")
+        os.replace(tmp, cache)
+        return extras
 
     # -- background enrichment ---------------------------------------------
     def enrich_forever(self) -> None:
@@ -1307,6 +1493,9 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json({"jobs": manager.list_jobs()})
             if method == "GET" and path == "/api/loras":
                 return self._json(manager.library.list())
+            if method == "GET" and path == "/api/loras/details":
+                rel = (parse_qs(parsed.query).get("path") or [""])[0]
+                return self._json(manager.library.details(rel))
             if method == "POST" and path == "/api/token":
                 manager.set_token(str(self._body().get("token") or ""))
                 return self._json(manager.status())
