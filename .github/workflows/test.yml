@@ -47,6 +47,8 @@ jobs:
           npm run build
       - name: Require the committed stylesheet to match
         run: git diff --exit-code -- lora_manager_static/app.css
+      - name: Spacing values stay on the design system's scale
+        run: node ui/check-spacing.mjs
 
   live-civitai:
     if: github.event_name == 'workflow_dispatch'

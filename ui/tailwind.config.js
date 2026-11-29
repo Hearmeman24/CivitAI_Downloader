@@ -22,6 +22,7 @@ module.exports = {
       brand: 'rgb(var(--brand) / <alpha-value>)',
       ring: 'rgb(var(--ring) / <alpha-value>)',
       destructive: 'rgb(var(--destructive) / <alpha-value>)',
+      'on-destructive': 'rgb(var(--on-destructive) / <alpha-value>)',
       success: 'rgb(var(--success) / <alpha-value>)',
     },
     spacing: {
@@ -40,9 +41,15 @@ module.exports = {
     extend: {
       fontWeight: { title: '550', wordmark: '650' },
       letterSpacing: { wordmark: '-0.04em' },
-      maxWidth: { page: '1120px', form: '680px', search: '320px' },
+      // Fixed component sizes (see ui/DESIGN.md). No other sizes are used.
+      maxWidth: { page: '1120px', form: '680px', search: '320px', dialog: 'min(880px, calc(100vw - 32px))', confirm: 'min(440px, calc(100vw - 32px))' },
+      maxHeight: { dialog: 'calc(100dvh - 32px)', popover: '320px' },
       minHeight: { control: '40px' },
+      minWidth: { control: '40px', menu: '200px' },
       aspectRatio: { thumb: '4 / 5' },
+      boxShadow: { pop: '0 16px 48px rgb(0 0 0 / 0.5)' },
+      // One label width for every facts list, so value columns line up.
+      gridTemplateColumns: { facts: '128px minmax(0, 1fr)' },
     },
   },
   plugins: [],

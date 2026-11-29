@@ -62,11 +62,10 @@
       <div class="flex flex-wrap items-center gap-3">
         <input id="search" type="search" placeholder="Search by name or trigger word" aria-label="Search LoRAs"
           class="w-full sm:max-w-search min-w-0 bg-background border border-border rounded px-3 py-2 text-base text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-2 focus:ring-ring">
-        <select id="base-filter" aria-label="Filter by base model"
-          class="w-full sm:w-auto bg-background border border-border rounded px-3 py-2 text-base text-foreground focus:outline-none focus:ring-2 focus:ring-ring"></select>
+        <div id="base-filter" class="w-full sm:w-auto"></div>
         <span id="library-summary" class="text-sm text-muted-foreground sm:ml-auto"></span>
       </div>
-      <div id="grid" class="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-4"></div>
+      <div id="grid" class="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-3"></div>
     </section>
   </main>
 

@@ -169,7 +169,9 @@ text shows on its own. After changing classes in `lora_manager_static/`, rebuild
 cd ui && npm ci && npm run build
 ```
 
-CI fails if the committed `app.css` does not match a fresh build.
+CI fails if the committed `app.css` does not match a fresh build, or if the
+page uses a spacing value off the scale (`node ui/check-spacing.mjs`). The
+spacing rules and components are in `ui/DESIGN.md`.
 
 ## Safety and recovery behavior
 

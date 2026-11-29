@@ -3,18 +3,57 @@
 (() => {
   'use strict';
 
-  // Shared class recipes (Tailwind classes; the theme holds the only values).
+  // Shared class recipes. Spacing follows ui/DESIGN.md: text stack gap-1, label
+  // to control and inline items gap-2, groups and card lists gap-3, card
+  // padding p-4, page and dialog sections gap-6.
   const C = {
     input: 'w-full min-w-0 bg-background border border-border rounded px-3 py-2 text-base text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-2 focus:ring-ring',
-    btn: 'inline-flex items-center justify-center gap-2 rounded-full px-4 py-2 text-base font-medium min-h-control shrink-0 disabled:opacity-60',
+    btn: 'inline-flex items-center justify-center gap-2 rounded-full px-4 py-2 text-base font-medium min-h-control shrink-0 disabled:opacity-60 focus:outline-none focus-visible:ring-2 focus-visible:ring-ring',
     primary: 'bg-primary text-on-primary',
     ghost: 'border border-border-strong text-foreground hover:bg-surface-raised',
+    danger: 'bg-destructive text-on-destructive',
     card: 'bg-surface border border-border rounded-lg',
     chip: 'inline-flex items-center rounded-full border border-border px-2 text-xs text-muted-foreground',
     link: 'text-brand hover:underline',
+    iconButton: 'inline-flex items-center justify-center min-w-control min-h-control rounded-full text-muted-foreground hover:text-foreground hover:bg-surface-raised shrink-0 focus:outline-none focus-visible:ring-2 focus-visible:ring-ring',
+    floating: 'fixed z-30 bg-surface-raised border border-border rounded-lg shadow-pop p-1 flex flex-col',
+    option: 'flex items-center gap-3 w-full rounded px-3 py-2 min-h-control text-left text-sm cursor-pointer hover:bg-surface focus:bg-surface focus:outline-none',
+    copyChip: 'inline-flex items-center gap-2 max-w-full rounded-full border border-border px-3 py-1 text-sm font-mono text-brand hover:bg-surface-raised focus:outline-none focus-visible:ring-2 focus-visible:ring-ring',
+    prose: 'flex flex-col gap-3 text-sm text-muted-foreground break-words [&_a]:text-brand [&_a]:underline [&_strong]:text-foreground [&_b]:text-foreground [&_h3]:text-foreground [&_h3]:font-medium [&_ul]:list-disc [&_ul]:pl-6 [&_ol]:list-decimal [&_ol]:pl-6 [&_code]:font-mono [&_blockquote]:border-l-2 [&_blockquote]:border-border [&_blockquote]:pl-3',
   };
 
   const $ = (id) => document.getElementById(id);
+
+  // ---------------------------------------------------------------- icons
+  // Stroke icons, 24-unit grid, drawn in currentColor.
+  const ICONS = {
+    dots: ['M12 5.5v.01', 'M12 12v.01', 'M12 18.5v.01'],
+    chevron: ['M6 9l6 6 6-6'],
+    check: ['M5 12.5l4.5 4.5L19 7.5'],
+    close: ['M6 6l12 12', 'M18 6L6 18'],
+    external: ['M14 4h6v6', 'M20 4l-9 9', 'M19 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V6a1 1 0 0 1 1-1h5'],
+    copy: ['M9 9h10v10H9z', 'M5 15V5h10'],
+    trash: ['M4 7h16', 'M10 11v6', 'M14 11v6', 'M6 7l1 13h10l1-13', 'M9 7V4h6v3'],
+    info: ['M12 16v-5', 'M12 8v.01', 'M3 12a9 9 0 1 0 18 0 9 9 0 1 0-18 0'],
+  };
+  function icon(name, size = 'w-4 h-4') {
+    const ns = 'http://www.w3.org/2000/svg';
+    const svg = document.createElementNS(ns, 'svg');
+    svg.setAttribute('viewBox', '0 0 24 24');
+    svg.setAttribute('fill', 'none');
+    svg.setAttribute('stroke', 'currentColor');
+    svg.setAttribute('stroke-width', name === 'dots' ? '3' : '2');
+    svg.setAttribute('stroke-linecap', 'round');
+    svg.setAttribute('stroke-linejoin', 'round');
+    svg.setAttribute('aria-hidden', 'true');
+    svg.setAttribute('class', `${size} shrink-0`);
+    for (const d of ICONS[name]) {
+      const path = document.createElementNS(ns, 'path');
+      path.setAttribute('d', d);
+      svg.append(path);
+    }
+    return svg;
+  }
   function h(tag, attrs, ...kids) {
     const node = document.createElement(tag);
     for (const [key, value] of Object.entries(attrs || {})) {
@@ -61,10 +100,186 @@
   }
   const compact = (n) => (n >= 1000 ? `${(n / 1000).toFixed(n >= 1e4 ? 0 : 1)}k` : String(n));
 
+  // ---------------------------------------------------------------- UI: floating panels
+  // Menus and dropdowns render into <body> with fixed positioning, so cards
+  // with overflow-hidden never clip them. One is open at a time.
+  let activePopover = null;
+  function openPopover(anchor, panel, { align = 'end', matchWidth = false, focus } = {}) {
+    closePopover();
+    document.body.append(panel);
+    const place = () => {
+      const r = anchor.getBoundingClientRect();
+      if (matchWidth) panel.style.width = `${r.width}px`;
+      const w = panel.offsetWidth;
+      const ph = panel.offsetHeight;
+      const left = Math.max(16, Math.min(align === 'end' ? r.right - w : r.left, innerWidth - w - 16));
+      const below = r.bottom + 4 + ph <= innerHeight - 16 || r.top - 4 - ph < 16;
+      panel.style.left = `${left}px`;
+      panel.style.top = `${below ? r.bottom + 4 : r.top - 4 - ph}px`;
+    };
+    place();
+    anchor.setAttribute('aria-expanded', 'true');
+    const onDown = (e) => { if (!panel.contains(e.target) && !anchor.contains(e.target)) closePopover(); };
+    const onKey = (e) => { if (e.key === 'Escape') { e.preventDefault(); closePopover(); anchor.focus(); } };
+    const onScroll = (e) => { if (!panel.contains(e.target)) closePopover(); };
+    document.addEventListener('pointerdown', onDown, true);
+    document.addEventListener('keydown', onKey);
+    addEventListener('scroll', onScroll, true);
+    addEventListener('resize', closePopover);
+    activePopover = {
+      cleanup() {
+        document.removeEventListener('pointerdown', onDown, true);
+        document.removeEventListener('keydown', onKey);
+        removeEventListener('scroll', onScroll, true);
+        removeEventListener('resize', closePopover);
+        panel.remove();
+        anchor.setAttribute('aria-expanded', 'false');
+      },
+    };
+    (focus || panel.querySelector('[tabindex="0"],button,[role=option]'))?.focus();
+  }
+  function closePopover() {
+    const open = activePopover;
+    activePopover = null;
+    open?.cleanup();
+    flushLibrary();
+  }
+  // Arrow keys move between items; Home/End jump.
+  function rovingKeys(panel, selector) {
+    panel.addEventListener('keydown', (e) => {
+      const items = [...panel.querySelectorAll(selector)];
+      const at = items.indexOf(document.activeElement);
+      const go = { ArrowDown: at + 1, ArrowUp: at - 1, Home: 0, End: items.length - 1 }[e.key];
+      if (go === undefined || !items.length) return;
+      e.preventDefault();
+      items[(go + items.length) % items.length].focus();
+    });
+  }
+
+  // ⋮ menu: items [{ label, icon, onSelect, danger, divider }]. Destructive last.
+  function menu(label, items) {
+    const button = h('button', { type: 'button', class: C.iconButton, 'aria-label': label, 'aria-haspopup': 'menu', 'aria-expanded': 'false' }, icon('dots'));
+    button.addEventListener('click', () => {
+      if (activePopover && button.getAttribute('aria-expanded') === 'true') return closePopover();
+      const panel = h('div', { class: `${C.floating} min-w-menu`, role: 'menu', 'aria-label': label },
+        items.filter(Boolean).map((item) => item.divider
+          ? h('div', { class: 'h-px bg-border my-1', role: 'separator' })
+          : h('button', { type: 'button', role: 'menuitem', tabindex: '-1',
+              class: `${C.option} ${item.danger ? 'text-destructive' : 'text-foreground'}`,
+              onclick: () => { closePopover(); item.onSelect(); } },
+              item.icon ? icon(item.icon) : null, h('span', { class: 'flex-1', text: item.label }))));
+      rovingKeys(panel, '[role=menuitem]');
+      openPopover(button, panel, { align: 'end', focus: panel.querySelector('[role=menuitem]') });
+    });
+    return button;
+  }
+
+  // Custom dropdown. options: [{ value, label, detail, badges: [] }].
+  function select({ label, options, value, onChange, wide = true }) {
+    const current = options.find((o) => o.value === value) || options[0];
+    const badge = (text) => h('span', { class: `${C.chip} shrink-0`, text });
+    const button = h('button', { type: 'button', 'aria-haspopup': 'listbox', 'aria-expanded': 'false', 'aria-label': `${label}: ${current.label}`,
+      class: `${wide ? 'w-full' : 'w-full sm:w-auto'} flex items-center gap-2 bg-background border border-border rounded px-3 py-2 min-h-control text-left hover:border-border-strong focus:outline-none focus:ring-2 focus:ring-ring` },
+      h('span', { class: 'truncate', text: current.label }),
+      current.detail ? h('span', { class: 'truncate text-sm text-muted-foreground', text: current.detail }) : null,
+      ...(current.badges || []).map(badge),
+      h('span', { class: 'flex-1' }),
+      icon('chevron', 'w-4 h-4 text-muted-foreground'));
+    button.addEventListener('click', () => {
+      if (activePopover && button.getAttribute('aria-expanded') === 'true') return closePopover();
+      const pick = (option) => { closePopover(); button.focus(); if (option.value !== value) onChange(option.value); };
+      const panel = h('div', { class: `${C.floating} max-h-popover overflow-y-auto min-w-menu`, role: 'listbox', 'aria-label': label },
+        options.map((option) => {
+          const selected = option.value === current.value;
+          const row = h('div', { role: 'option', tabindex: '-1', 'aria-selected': String(selected), class: `${C.option} text-foreground ${selected ? 'bg-surface' : ''}` },
+            h('span', { class: 'flex flex-col gap-1 min-w-0 flex-1' },
+              h('span', { class: 'truncate', text: option.label }),
+              option.detail ? h('span', { class: 'truncate text-xs text-muted-foreground', text: option.detail }) : null),
+            ...(option.badges || []).map(badge),
+            selected ? icon('check', 'w-4 h-4 text-brand') : h('span', { class: 'w-4 h-4 shrink-0' }));
+          row.addEventListener('click', () => pick(option));
+          row.addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); pick(option); } });
+          return row;
+        }));
+      rovingKeys(panel, '[role=option]');
+      openPopover(button, panel, { align: 'start', matchWidth: wide, focus: panel.querySelector('[aria-selected=true]') });
+    });
+    return button;
+  }
+
+  // Native modal <dialog>: centred, Esc and backdrop close, focus returns to the opener.
+  function dialog({ label, size = 'dialog', build }) {
+    const opener = document.activeElement;
+    const d = h('dialog', { 'aria-label': label,
+      class: `w-full ${size === 'confirm' ? 'max-w-confirm' : 'max-w-dialog'} max-h-dialog p-0 bg-surface text-foreground border border-border rounded-lg shadow-pop overflow-hidden backdrop:bg-background/80` });
+    const close = () => d.close();
+    d.append(build(close));
+    d.addEventListener('click', (e) => { if (e.target === d) close(); });
+    d.addEventListener('close', () => {
+      d.remove();
+      document.body.classList.remove('overflow-hidden');
+      if (opener?.isConnected) opener.focus();
+      flushLibrary();
+    });
+    document.body.append(d);
+    document.body.classList.add('overflow-hidden');
+    d.showModal();
+    return { el: d, close };
+  }
+  function dialogHeader(titleText, subtitle, close, extra) {
+    return h('div', { class: 'flex items-start gap-3 p-4 border-b border-border' },
+      h('div', { class: 'flex flex-col gap-1 min-w-0 flex-1' },
+        h('h2', { class: 'text-xl font-title break-words', text: titleText }),
+        subtitle ? h('span', { class: 'text-sm text-muted-foreground', text: subtitle }) : null,
+        extra || null),
+      h('button', { type: 'button', class: C.iconButton, 'aria-label': 'Close', onclick: close }, icon('close')));
+  }
+  function section(titleText, ...kids) {
+    return h('section', { class: 'flex flex-col gap-3' }, h('h3', { class: 'text-sm font-medium', text: titleText }), ...kids);
+  }
+  function copyChip(text, label = text) {
+    const button = h('button', { type: 'button', class: C.copyChip, title: `Copy "${text}"` }, icon('copy'), h('span', { class: 'truncate', text: label }));
+    button.addEventListener('click', async () => {
+      const span = button.querySelector('span');
+      try { await navigator.clipboard.writeText(text); span.textContent = 'Copied'; }
+      catch { span.textContent = label; }
+      setTimeout(() => { span.textContent = label; }, 1500);
+    });
+    return button;
+  }
+
+  // CivitAI descriptions are HTML. Rebuild them from an allowlist instead of
+  // inserting markup: only text, basic formatting and https links survive.
+  const ALLOWED = new Set(['P', 'BR', 'STRONG', 'B', 'EM', 'I', 'U', 'UL', 'OL', 'LI', 'H1', 'H2', 'H3', 'H4', 'BLOCKQUOTE', 'CODE', 'HR', 'A']);
+  const DROP = new Set(['SCRIPT', 'STYLE', 'IFRAME', 'OBJECT', 'EMBED', 'IMG', 'VIDEO', 'AUDIO', 'SVG', 'FORM', 'INPUT', 'TEMPLATE']);
+  function safeHtml(html) {
+    const doc = new DOMParser().parseFromString(String(html || ''), 'text/html');
+    const out = document.createDocumentFragment();
+    const walk = (src, dst) => {
+      for (const node of src.childNodes) {
+        if (node.nodeType === Node.TEXT_NODE) { dst.append(node.textContent); continue; }
+        if (node.nodeType !== Node.ELEMENT_NODE || DROP.has(node.tagName)) continue;
+        if (!ALLOWED.has(node.tagName)) { walk(node, dst); continue; }
+        const tag = /^H[1-4]$/.test(node.tagName) ? 'h3' : node.tagName.toLowerCase();
+        const el = document.createElement(tag);
+        if (tag === 'a') {
+          const href = node.getAttribute('href') || '';
+          if (!/^https?:\/\//i.test(href)) { walk(node, dst); continue; }
+          el.href = href; el.target = '_blank'; el.rel = 'noopener noreferrer nofollow';
+        }
+        walk(node, el);
+        if (tag === 'p' && !el.textContent.trim()) continue;
+        dst.append(el);
+      }
+    };
+    walk(doc.body, out);
+    return out;
+  }
+
   const state = {
     status: null, resolved: null, choice: null, jobs: [], library: null,
     tab: location.hash === '#library' ? 'library' : 'download', search: '', base: '',
-    confirmDelete: null,
+    libraryDirty: false,
   };
 
   // ---------------------------------------------------------------- tabs
@@ -197,13 +412,22 @@
     const error = h('p', { class: 'text-sm text-destructive hidden', role: 'alert' });
 
     const versionControl = result.versions.length > 1
-      ? h('select', { class: C.input, 'aria-label': 'Version', onchange: (event) => {
-          const next = result.versions.find((v) => String(v.id) === event.target.value);
-          const fresh = next.files.filter((f) => !f.downloaded);
-          state.choice = { versionId: next.id, files: new Set([preferredFile(fresh.length ? fresh : next.files).id]) };
-          renderResolved();
-        } }, result.versions.map((v, i) => h('option', { value: String(v.id), selected: v.id === version.id,
-          text: [v.name, i === 0 ? 'latest' : null, v.baseModel, v.publishedAt ? ago(v.publishedAt) : null].filter(Boolean).join(' · ') })))
+      ? select({
+          label: 'Version',
+          value: version.id,
+          options: result.versions.map((v, i) => ({
+            value: v.id,
+            label: v.name,
+            detail: [v.baseModel, v.publishedAt ? ago(v.publishedAt) : null].filter(Boolean).join(' · '),
+            badges: [i === 0 ? 'Latest' : null, v.files.every((f) => f.downloaded) ? 'Downloaded' : null].filter(Boolean),
+          })),
+          onChange: (id) => {
+            const next = result.versions.find((v) => v.id === id);
+            const fresh = next.files.filter((f) => !f.downloaded);
+            state.choice = { versionId: next.id, files: new Set([preferredFile(fresh.length ? fresh : next.files).id]) };
+            renderResolved();
+          },
+        })
       : h('div', { class: 'text-base', text: [version.name, version.baseModel].filter(Boolean).join(' · ') });
 
     const fileRows = version.files.map((file) => {
@@ -217,7 +441,7 @@
         file.primary && version.files.length > 1 ? 'recommended' : null].filter(Boolean).join(' · ');
       return h('label', { class: `flex items-center gap-3 p-3 rounded border cursor-pointer ${on ? 'border-brand bg-brand/10' : 'border-border hover:bg-surface-raised'}` },
         box,
-        h('div', { class: 'flex flex-col min-w-0 flex-1' },
+        h('div', { class: 'flex flex-col gap-1 min-w-0 flex-1' },
           h('span', { class: 'font-mono text-sm truncate', text: file.name, title: file.name }),
           h('span', { class: 'text-xs text-muted-foreground', text: details }),
           pickle ? h('span', { class: 'text-xs text-destructive', text: 'Pickle format: can run code when loaded. Prefer the .safetensors file.' }) : null),
@@ -234,23 +458,25 @@
       } });
 
     return h('div', { class: `${C.card} flex flex-col` },
-      h('div', { class: 'p-4 flex gap-4 border-b border-border' },
+      h('div', { class: 'p-4 flex gap-3 border-b border-border' },
         thumb(version.preview, 'w-16 aspect-thumb rounded'),
-        h('div', { class: 'flex flex-col gap-1 min-w-0' },
-          h('a', { class: 'font-semibold text-lg truncate hover:underline', href: `https://civitai.com/models/${result.model.id}?modelVersionId=${version.id}`, target: '_blank', rel: 'noopener', text: result.model.name }),
-          h('span', { class: 'text-sm text-muted-foreground', text: [result.model.creator ? `by ${result.model.creator}` : null, result.model.type === 'LORA' ? 'LoRA' : result.model.type].filter(Boolean).join(' · ') }),
-          h('div', { class: 'flex flex-wrap gap-2 pt-1' },
+        h('div', { class: 'flex flex-col gap-2 min-w-0' },
+          h('div', { class: 'flex flex-col gap-1 min-w-0' },
+            h('a', { class: 'font-title text-lg truncate hover:underline', href: `https://civitai.com/models/${result.model.id}?modelVersionId=${version.id}`, target: '_blank', rel: 'noopener', text: result.model.name }),
+            h('span', { class: 'text-sm text-muted-foreground', text: [result.model.creator ? `by ${result.model.creator}` : null, result.model.type === 'LORA' ? 'LoRA' : result.model.type].filter(Boolean).join(' · ') })),
+          h('div', { class: 'flex flex-wrap gap-2' },
             version.baseModel ? h('span', { class: C.chip, text: version.baseModel }) : null,
             result.model.downloads ? h('span', { class: C.chip, text: `${compact(result.model.downloads)} downloads` }) : null))),
-      h('div', { class: 'p-4 flex flex-col gap-4' },
+      h('div', { class: 'p-4 flex flex-col gap-3' },
         h('div', { class: 'flex flex-col gap-2' }, h('span', { class: 'text-sm text-muted-foreground', text: 'Version' }), versionControl),
         h('div', { class: 'flex flex-col gap-2' },
           h('span', { class: 'text-sm text-muted-foreground', text: many ? `This version has ${version.files.length} files. Pick which to download.` : 'File' }),
           fileRows),
         error,
-        h('div', { class: 'flex flex-wrap items-center gap-3' },
+        h('div', { class: 'flex flex-wrap items-center gap-2' },
           h('span', { class: 'text-sm text-muted-foreground whitespace-nowrap', text: total ? `${bytes(total)} total` : '' }),
-          h('button', { type: 'button', class: `${C.btn} ${C.ghost} ml-auto`, text: 'Cancel', onclick: cancelResolved }),
+          h('span', { class: 'flex-1' }),
+          h('button', { type: 'button', class: `${C.btn} ${C.ghost}`, text: 'Cancel', onclick: cancelResolved }),
           download)));
   }
 
@@ -261,7 +487,7 @@
     const label = result.source === 'huggingface' ? 'Hugging Face' : 'Direct link';
     const facts = [result.sizeBytes ? bytes(result.sizeBytes) : 'size unknown', `safetensors header OK · ${result.tensors} tensors`].join(' · ');
     const download = h('button', { type: 'submit', class: `${C.btn} ${C.primary}`, text: 'Download' });
-    return h('form', { class: `${C.card} p-4 flex flex-col gap-4`, onsubmit: async (event) => {
+    return h('form', { class: `${C.card} p-4 flex flex-col gap-3`, onsubmit: async (event) => {
         event.preventDefault();
         download.disabled = true;
         try { await start({ kind: 'direct', url: result.url, filename: state.choice.filename, sizeBytes: result.sizeBytes }); }
@@ -269,7 +495,7 @@
       } },
       h('div', { class: 'flex items-center gap-3' },
         h('div', { class: 'w-12 h-12 rounded bg-surface-raised grid place-items-center text-muted-foreground font-mono text-sm shrink-0', text: result.source === 'huggingface' ? 'HF' : '.st', 'aria-hidden': 'true' }),
-        h('div', { class: 'flex flex-col min-w-0' },
+        h('div', { class: 'flex flex-col gap-1 min-w-0' },
           h('span', { class: 'font-medium truncate', text: `${label} · ${result.host}` }),
           h('span', { class: 'text-sm text-muted-foreground', text: facts }))),
       h('div', { class: 'flex flex-col gap-2' }, h('label', { class: 'text-sm text-muted-foreground', for: 'fname', text: 'Save as' }), nameInput),
@@ -277,7 +503,7 @@
       result.exists ? h('p', { class: 'text-sm text-muted-foreground', text: 'A file with this name already exists. If it is identical it is kept; otherwise the new one gets a numbered name.' }) : null,
       h('p', { class: 'text-sm text-muted-foreground', text: 'No checksum is published for this link, so the whole file is checked for a valid safetensors layout instead.' }),
       error,
-      h('div', { class: 'flex gap-3 justify-end' },
+      h('div', { class: 'flex gap-2 justify-end' },
         h('button', { type: 'button', class: `${C.btn} ${C.ghost}`, text: 'Cancel', onclick: cancelResolved }),
         download));
   }
@@ -362,83 +588,218 @@
     return { name: item.filename.replace(/\.(safetensors|pt|ckpt)$/i, ''), sub: item.filename };
   }
 
+  function civitaiUrl(info) {
+    return `https://civitai.com/models/${info.modelId}?modelVersionId=${info.versionId}`;
+  }
+  function sourceLabel(item) {
+    if (item.source === 'civitai') return 'CivitAI';
+    if (item.source === 'huggingface') return 'Hugging Face';
+    return item.host || 'Not on CivitAI';
+  }
+  function tileFor(item, t) {
+    const letter = item.source === 'huggingface' ? 'HF' : (t.name.match(/[A-Za-z0-9]/)?.[0] || '?').toUpperCase();
+    return h('span', { class: 'w-full h-full grid place-items-center text-xl font-semibold text-muted-foreground', text: letter });
+  }
+
   function libraryCard(item) {
     const t = title(item);
     const info = item.civitai;
-    const tile = item.source === 'huggingface' ? 'HF' : (t.name.match(/[A-Za-z0-9]/)?.[0] || '?').toUpperCase();
-    const media = info?.preview
-      ? (() => {
-          const box = h('div', { class: 'aspect-thumb bg-surface-raised overflow-hidden' });
-          const img = h('img', { src: info.preview, alt: '', loading: 'lazy', class: 'w-full h-full object-cover', referrerpolicy: 'no-referrer' });
-          img.addEventListener('error', () => img.replaceWith(h('div', { class: 'w-full h-full grid place-items-center text-xl font-semibold text-muted-foreground', text: tile })));
-          box.append(img);
-          return box;
-        })()
-      : h('div', { class: 'aspect-thumb bg-surface-raised grid place-items-center' },
-          h('span', { class: 'text-xl font-semibold text-muted-foreground', text: tile }));
+    // The image opens the details window too: the biggest target on the card.
+    const media = h('button', { type: 'button', class: 'block w-full aspect-thumb bg-surface-raised overflow-hidden focus:outline-none focus-visible:ring-2 focus-visible:ring-ring', 'aria-label': `See more about ${t.name}`, onclick: () => openDetails(item) });
+    if (info?.preview) {
+      const img = h('img', { src: info.preview, alt: '', loading: 'lazy', class: 'w-full h-full object-cover', referrerpolicy: 'no-referrer' });
+      img.addEventListener('error', () => img.replaceWith(tileFor(item, t)));
+      media.append(img);
+    } else {
+      media.append(tileFor(item, t));
+    }
 
-    let words = null;
+    let words;
     if (info?.trainedWords?.length) {
-      const text = info.trainedWords.join(', ');
-      words = h('button', { type: 'button', class: 'text-left text-xs font-mono text-brand truncate hover:underline', title: 'Copy trigger words', text: `⧉ ${text}`,
-        onclick: async (event) => {
-          const button = event.currentTarget;
-          try { await navigator.clipboard.writeText(text); button.textContent = '✓ Copied'; }
-          catch { button.textContent = text; }
-          setTimeout(() => { button.textContent = `⧉ ${text}`; }, 1500);
-        } });
+      words = copyChip(info.trainedWords.join(', '));
+    } else if (item.trigger) {
+      // Not on CivitAI, but the trainer stored a trigger phrase in the file.
+      words = copyChip(item.trigger);
     } else {
       const where = item.pending ? 'Looking up on CivitAI…'
         : item.lookupError ? "Couldn't reach CivitAI, will retry"
-        : item.source === 'civitai' ? 'CivitAI · no trigger words'
-        : item.source === 'huggingface' ? 'Hugging Face · no trigger words'
-        : item.host ? `${item.host} · no trigger words` : 'Not on CivitAI';
+        : `${sourceLabel(item)} · no trigger words`;
       words = h('span', { class: 'text-xs text-muted-foreground truncate', text: where });
     }
 
-    const confirming = state.confirmDelete === item.path;
-    const actions = confirming
-      ? h('div', { class: 'flex flex-wrap items-center gap-2 pt-1 border-t border-border' },
-          h('span', { class: 'text-xs text-muted-foreground flex-1', text: 'Delete this file?' }),
-          h('button', { type: 'button', class: 'text-xs text-muted-foreground hover:text-foreground', text: 'Cancel', onclick: () => { state.confirmDelete = null; renderLibrary(); } }),
-          h('button', { type: 'button', class: 'text-xs font-medium text-destructive', text: 'Delete', onclick: async (event) => {
-            event.currentTarget.disabled = true;
-            try { await api('DELETE', `/api/loras?path=${encodeURIComponent(item.path)}`, {}); }
-            catch (e) { alert(e.message); }
-            state.confirmDelete = null; loadLibrary();
-          } }))
-      : h('div', { class: 'flex items-center gap-3 pt-1 border-t border-border' },
-          info ? h('a', { class: 'text-xs text-muted-foreground hover:text-foreground', href: `https://civitai.com/models/${info.modelId}?modelVersionId=${info.versionId}`, target: '_blank', rel: 'noopener', text: 'CivitAI ↗' }) : null,
-          h('button', { type: 'button', class: 'ml-auto text-xs text-muted-foreground hover:text-destructive', text: 'Delete', onclick: () => { state.confirmDelete = item.path; renderLibrary(); } }));
+    const actions = menu(`Actions for ${t.name}`, [
+      { label: 'See more', icon: 'info', onSelect: () => openDetails(item) },
+      info ? { label: 'Open on CivitAI', icon: 'external', onSelect: () => window.open(civitaiUrl(info), '_blank', 'noopener') } : null,
+      { divider: true },
+      { label: 'Delete', icon: 'trash', danger: true, onSelect: () => confirmDelete(item, t) },
+    ]);
 
     return h('article', { class: `${C.card} overflow-hidden flex flex-col` }, media,
-      h('div', { class: 'p-3 flex flex-col gap-2 min-w-0 flex-1' },
-        h('div', { class: 'flex flex-col min-w-0' },
-          h('span', { class: 'font-medium truncate', text: t.name, title: t.name }),
-          h('span', { class: 'text-xs text-muted-foreground truncate', text: t.sub, title: item.path })),
-        h('div', { class: 'flex flex-wrap gap-1' },
+      h('div', { class: 'p-4 flex flex-col gap-3 min-w-0 flex-1' },
+        h('div', { class: 'flex items-start gap-2 min-w-0' },
+          h('div', { class: 'flex flex-col gap-1 min-w-0 flex-1' },
+            h('span', { class: 'font-medium truncate', text: t.name, title: t.name }),
+            h('span', { class: 'text-xs text-muted-foreground truncate', text: t.sub, title: item.path })),
+          actions),
+        h('div', { class: 'flex flex-wrap gap-2' },
           info?.baseModel ? h('span', { class: C.chip, text: info.baseModel }) : null,
           h('span', { class: C.chip, text: bytes(item.size) })),
-        words,
-        h('div', { class: 'flex-1' }),
-        actions));
+        words));
+  }
+
+  function confirmDelete(item, t) {
+    dialog({ label: `Delete ${t.name}`, size: 'confirm', build: (close) => {
+      const error = h('p', { class: 'text-sm text-destructive hidden', role: 'alert' });
+      const remove = h('button', { type: 'button', class: `${C.btn} ${C.danger}`, text: 'Delete' });
+      remove.addEventListener('click', async () => {
+        remove.disabled = true;
+        try { await api('DELETE', `/api/loras?path=${encodeURIComponent(item.path)}`, {}); close(); loadLibrary(); }
+        catch (e) { error.textContent = e.message; error.classList.remove('hidden'); remove.disabled = false; }
+      });
+      return h('div', { class: 'p-6 flex flex-col gap-6' },
+        h('div', { class: 'flex flex-col gap-2' },
+          h('h2', { class: 'text-lg font-title', text: 'Delete this LoRA?' }),
+          h('p', { class: 'text-sm text-muted-foreground break-words' },
+            h('span', { class: 'font-mono text-foreground break-all', text: item.filename }), ' will be removed from the pod. This can’t be undone.')),
+        error,
+        h('div', { class: 'flex justify-end gap-2' },
+          h('button', { type: 'button', class: `${C.btn} ${C.ghost}`, text: 'Cancel', onclick: close }),
+          remove));
+    } });
+  }
+
+  // "See more": gallery, trigger words, descriptions and file facts.
+  function openDetails(item) {
+    const t = title(item);
+    const info = item.civitai;
+    dialog({ label: t.name, build: (close) => {
+      const chips = h('div', { class: 'flex flex-wrap gap-2' },
+        info?.baseModel ? h('span', { class: C.chip, text: info.baseModel }) : null,
+        h('span', { class: C.chip, text: bytes(item.size) }),
+        h('span', { class: C.chip, text: sourceLabel(item) }));
+      // Version name, unless it only repeats the title.
+      const versionLabel = info && info.versionName && info.versionName !== t.name ? info.versionName : null;
+      const subtitle = h('span', { class: 'text-sm text-muted-foreground', text: info ? (versionLabel || '') : item.filename });
+      const body = h('div', { class: 'p-6 flex flex-col gap-6 overflow-y-auto min-h-0 flex-1' }, loadingBody());
+      const footer = h('div', { class: 'flex flex-wrap justify-end gap-2 p-4 border-t border-border' },
+        info ? h('a', { class: `${C.btn} ${C.ghost}`, href: civitaiUrl(info), target: '_blank', rel: 'noopener' }, 'Open on CivitAI', icon('external')) : null,
+        h('button', { type: 'button', class: `${C.btn} ${C.primary}`, text: 'Close', onclick: close }));
+      const head = dialogHeader(t.name, null, close, h('div', { class: 'flex flex-col gap-2' }, subtitle, chips));
+      const load = async () => {
+        body.replaceChildren(loadingBody());
+        try {
+          const details = await api('GET', `/api/loras/details?path=${encodeURIComponent(item.path)}`);
+          if (details.extras?.creator) subtitle.textContent = [versionLabel, `by ${details.extras.creator}`].filter(Boolean).join(' · ');
+          body.replaceChildren(...detailsBody(details, load));
+        } catch (e) {
+          body.replaceChildren(errorBox(e.message, load));
+        }
+      };
+      load();
+      return h('div', { class: 'flex flex-col max-h-dialog' }, head, body, footer);
+    } });
+  }
+
+  function loadingBody() {
+    return h('div', { class: 'flex flex-col gap-3', 'aria-busy': 'true' },
+      h('div', { class: 'grid grid-cols-2 sm:grid-cols-4 gap-3' },
+        [0, 1, 2, 3].map(() => h('div', { class: 'aspect-thumb rounded bg-surface-raised animate-pulse' }))),
+      h('span', { class: 'text-sm text-muted-foreground', text: 'Loading details…' }));
+  }
+  function errorBox(message, retry) {
+    return h('div', { class: 'flex flex-wrap items-center gap-2 text-sm' },
+      h('span', { class: 'text-destructive', text: message }),
+      h('button', { type: 'button', class: C.link, text: 'Try again', onclick: retry }));
+  }
+
+  function detailsBody(details, retry) {
+    const parts = [];
+    const extras = details.extras;
+    const info = details.civitai;
+    const words = info?.trainedWords || [];
+    const phrase = details.training?.facts?.find((f) => f.label === 'Trigger phrase')?.value;
+    const triggers = words.length ? words : (phrase ? [phrase] : []);
+    parts.push(section('Trigger words', triggers.length
+      ? h('div', { class: 'flex flex-wrap gap-2' }, triggers.map((w) => copyChip(w)),
+          triggers.length > 1 ? copyChip(triggers.join(', '), 'Copy all') : null)
+      : h('p', { class: 'text-sm text-muted-foreground', text: 'This LoRA has no trigger words. It applies without one.' })));
+
+    if (extras?.media?.length) {
+      parts.push(section('Examples', h('div', { class: 'grid grid-cols-2 sm:grid-cols-4 gap-3' },
+        extras.media.map((m) => {
+          const tile = h('div', { class: 'aspect-thumb rounded overflow-hidden bg-surface-raised' });
+          if (m.type === 'video') {
+            const video = h('video', { class: 'w-full h-full object-cover', poster: m.poster, src: m.src, loop: true, autoplay: true, playsinline: true, preload: 'metadata', 'aria-label': 'Example video' });
+            video.muted = true;
+            tile.append(video);
+          } else {
+            const img = h('img', { class: 'w-full h-full object-cover', src: m.src, alt: 'Example image', loading: 'lazy', referrerpolicy: 'no-referrer' });
+            img.addEventListener('error', () => img.remove());
+            tile.append(img);
+          }
+          return tile;
+        }))));
+    } else if (details.extrasError) {
+      parts.push(errorBox(details.extrasError, retry));
+    }
+
+    if (extras?.versionDescription?.trim()) parts.push(section('About this version', h('div', { class: C.prose }, safeHtml(extras.versionDescription))));
+    if (extras?.description?.trim()) parts.push(section('About this LoRA', h('div', { class: C.prose }, safeHtml(extras.description))));
+
+    const training = details.training || {};
+    if (training.facts?.length || training.tags?.length) {
+      parts.push(section('Training details',
+        training.facts?.length ? facts(training.facts.filter((f) => f.label !== 'Trigger phrase')) : null,
+        training.tags?.length ? h('div', { class: 'flex flex-wrap gap-2' }, training.tags.map((tag) => h('span', { class: C.chip, text: tag }))) : null));
+    } else if (!info) {
+      parts.push(section('Training details', h('p', { class: 'text-sm text-muted-foreground', text: 'This file carries no training details.' })));
+    }
+
+    parts.push(section('File', facts([
+      { label: 'Name', value: details.file.filename },
+      { label: 'Size', value: bytes(details.file.size) },
+      { label: 'Source', value: details.file.host ? `${sourceLabel(details.file)} (${details.file.host})` : sourceLabel(details.file) },
+      { label: 'Folder', value: state.status?.lorasDir || '' },
+    ].filter((f) => f.value))));
+    return parts;
+  }
+  function facts(rows) {
+    return h('dl', { class: 'grid grid-cols-facts gap-x-4 gap-y-2 text-sm' },
+      rows.flatMap((row) => [
+        h('dt', { class: 'text-muted-foreground', text: row.label }),
+        h('dd', { class: 'min-w-0 break-all', text: row.value }),
+      ]));
+  }
+
+  function flushLibrary() {
+    if (state.libraryDirty && !activePopover && !document.querySelector('dialog[open]')) {
+      state.libraryDirty = false;
+      renderLibrary();
+    }
   }
 
   function renderLibrary() {
     const lib = state.library;
     if (!lib) return;
+    // Never rebuild under an open menu or dialog; catch up when it closes.
+    if (activePopover || document.querySelector('dialog[open]')) { state.libraryDirty = true; return; }
     const bases = [...new Set(lib.items.map((i) => i.civitai?.baseModel).filter(Boolean))].sort();
-    const select = $('base-filter');
-    const current = state.base;
-    select.replaceChildren(h('option', { value: '', text: 'All base models' }),
-      bases.map((b) => h('option', { value: b, text: b, selected: b === current })));
-    if (current && !bases.includes(current)) state.base = '';
+    if (state.base && !bases.includes(state.base)) state.base = '';
+    $('base-filter').replaceChildren(select({
+      label: 'Base model',
+      wide: false,
+      value: state.base,
+      options: [{ value: '', label: 'All base models' }, ...bases.map((b) => ({
+        value: b, label: b, detail: ((n) => `${n} LoRA${n === 1 ? '' : 's'}`)(lib.items.filter((i) => i.civitai?.baseModel === b).length),
+      }))],
+      onChange: (value) => { state.base = value; renderLibrary(); },
+    }));
 
     const query = state.search.trim().toLowerCase();
     const items = lib.items.filter((item) => {
       if (state.base && item.civitai?.baseModel !== state.base) return false;
       if (!query) return true;
-      const hay = [item.filename, item.civitai?.modelName, item.civitai?.versionName, ...(item.civitai?.trainedWords || [])].join(' ').toLowerCase();
+      const hay = [item.filename, item.civitai?.modelName, item.civitai?.versionName, item.trigger, ...(item.civitai?.trainedWords || [])].join(' ').toLowerCase();
       return hay.includes(query);
     });
     $('library-summary').textContent = `${lib.count} LoRA${lib.count === 1 ? '' : 's'} · ${bytes(lib.bytes) || '0 MB'}`;
@@ -454,7 +815,6 @@
     grid.replaceChildren(...items.map(libraryCard));
   }
   $('search').addEventListener('input', (event) => { state.search = event.target.value; renderLibrary(); });
-  $('base-filter').addEventListener('change', (event) => { state.base = event.target.value; renderLibrary(); });
 
   // ---------------------------------------------------------------- boot
   function comfyUrl(configured) {

@@ -31,6 +31,19 @@ def safetensors_bytes(keys=("lora_unet_down.lora_up.weight",), extra=b"") -> byt
     return struct.pack("<Q", len(raw)) + raw + b"\0" * offset + extra
 
 
+def trainer_lora(metadata) -> bytes:
+    header = {
+        "__metadata__": metadata,
+        "lora_unet_x.lora_up.weight": {
+            "dtype": "F16",
+            "shape": [2],
+            "data_offsets": [0, 4],
+        },
+    }
+    raw = json.dumps(header).encode("utf-8")
+    return struct.pack("<Q", len(raw)) + raw + b"\0" * 4
+
+
 class FakeResponse:
     def __init__(self, body: bytes, status=200, headers=None):
         self.body = body
@@ -215,6 +228,75 @@ class HelperTests(unittest.TestCase):
             "supersecret",
             lm.human_error(RuntimeError("https://x/?token=supersecret failed")),
         )
+
+
+class DetailsHelperTests(unittest.TestCase):
+    def test_training_metadata_reads_kohya_and_modelspec_fields(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "mira.safetensors"
+            path.write_bytes(
+                trainer_lora(
+                    {
+                        "ss_network_dim": "32",
+                        "ss_base_model_version": "flux1",
+                        "modelspec.trigger_phrase": "m1ra woman",
+                        "ss_num_epochs": "None",
+                        "ss_tag_frequency": json.dumps(
+                            {
+                                "a": {"portrait": 3, "m1ra woman": 9},
+                                "b": {"portrait": 8},
+                            }
+                        ),
+                    }
+                )
+            )
+            meta = lm.training_metadata(path)
+            labels = {fact["label"]: fact["value"] for fact in meta["facts"]}
+            self.assertEqual(labels["Rank"], "32")
+            self.assertEqual(labels["Trigger phrase"], "m1ra woman")
+            self.assertNotIn("Epochs", labels)  # "None" is not a value
+            self.assertEqual(meta["tags"], ["portrait", "m1ra woman"])
+            self.assertEqual(lm.trigger_phrase(path), "m1ra woman")
+            path.write_bytes(safetensors_bytes())  # no __metadata__ facts
+            self.assertEqual(lm.training_metadata(path), {})
+            self.assertIsNone(lm.trigger_phrase(path))
+            pt = Path(tmp) / "old.pt"
+            pt.write_bytes(b"not read")
+            self.assertEqual(lm.training_metadata(pt), {})
+
+    def test_gallery_urls_sizes_and_order(self):
+        images = [
+            {
+                "url": "https://image.civitai.com/k/a/original=true/1.mp4",
+                "type": "video",
+                "nsfwLevel": 8,
+            },
+            {
+                "url": "https://image.civitai.com/k/b/original=true/2.jpeg",
+                "type": "image",
+                "nsfwLevel": 1,
+            },
+            {
+                "url": "https://evil.example/k/c/x/3.jpeg",
+                "type": "image",
+                "nsfwLevel": 1,
+            },
+        ]
+        media = lm.gallery(images)
+        self.assertEqual(len(media), 2)
+        self.assertEqual(
+            media[0],
+            {"type": "image", "src": "https://image.civitai.com/k/b/width=450/2.jpeg"},
+        )
+        self.assertEqual(
+            media[1]["src"],
+            "https://image.civitai.com/k/a/width=450,optimized=true/1.mp4",
+        )
+        self.assertEqual(
+            media[1]["poster"],
+            "https://image.civitai.com/k/a/anim=false,width=450/1.mp4",
+        )
+        self.assertEqual(len(lm.gallery(images * 10, limit=3)), 3)
 
 
 class ManagerTestCase(unittest.TestCase):
@@ -602,6 +684,90 @@ class LibraryTests(ManagerTestCase):
         self.assertFalse((self.root / "a.safetensors").exists())
 
 
+class DetailsTests(ManagerTestCase):
+    def test_non_civitai_file_details_and_card_trigger(self):
+        (self.root / "mira.safetensors").write_bytes(
+            trainer_lora(
+                {"modelspec.trigger_phrase": "m1ra woman", "ss_network_dim": "16"}
+            )
+        )
+        item = self.manager.library.list()["items"][0]
+        self.assertEqual(item["trigger"], "m1ra woman")
+        details = self.manager.library.details("mira.safetensors")
+        self.assertIsNone(details["civitai"])
+        self.assertIsNone(details["extras"])
+        self.assertEqual(details["file"]["filename"], "mira.safetensors")
+        self.assertIn({"label": "Rank", "value": "16"}, details["training"]["facts"])
+
+    def test_civitai_extras_fetched_once_then_cached(self):
+        path = self.root / "a.safetensors"
+        path.write_bytes(safetensors_bytes())
+        sha = lm.sha256_file(path)
+        self.manager.library.record(path, sha)
+        self.manager.library.write_meta(
+            sha, {"found": True, "modelId": 10, "versionId": 20, "modelName": "M"}
+        )
+        version = {
+            "id": 20,
+            "description": "<p>v</p>",
+            "images": [
+                {
+                    "url": "https://image.civitai.com/k/a/original=true/1.jpeg",
+                    "type": "image",
+                }
+            ],
+        }
+        model = {
+            "id": 10,
+            "description": "<p>about</p>",
+            "creator": {"username": "maker"},
+            "stats": {"downloadCount": 5},
+        }
+
+        def fake_get(url, **kwargs):
+            response = FakeResponse(b"", 200)
+            response.json = lambda: version if "model-versions/20" in url else model
+            response.raise_for_status = lambda: None
+            return response
+
+        with mock.patch.object(
+            self.manager.session, "get", side_effect=fake_get
+        ) as get:
+            first = self.manager.library.details("a.safetensors")
+            second = self.manager.library.details("a.safetensors")
+        self.assertEqual(get.call_count, 2)  # version + model, once
+        self.assertEqual(first["extras"], second["extras"])
+        self.assertEqual(first["extras"]["creator"], "maker")
+        self.assertEqual(first["extras"]["description"], "<p>about</p>")
+        self.assertEqual(len(first["extras"]["media"]), 1)
+
+    def test_civitai_failure_is_reported_not_raised(self):
+        path = self.root / "a.safetensors"
+        path.write_bytes(safetensors_bytes())
+        sha = lm.sha256_file(path)
+        self.manager.library.record(path, sha)
+        self.manager.library.write_meta(
+            sha, {"found": True, "modelId": 10, "versionId": 20}
+        )
+        with mock.patch.object(
+            self.manager.session, "get", side_effect=lm.requests.ConnectionError("down")
+        ):
+            details = self.manager.library.details("a.safetensors")
+        self.assertIsNone(details["extras"])
+        self.assertIn("Couldn't load details", details["extrasError"])
+
+    def test_details_path_is_confined(self):
+        (self.root / ".hidden.safetensors").write_bytes(b"x")
+        for bad in (
+            "../x.safetensors",
+            ".hidden.safetensors",
+            ".lora-manager/index.json",
+            "missing.safetensors",
+        ):
+            with self.assertRaises(lm.UserError):
+                self.manager.library.details(bad)
+
+
 class TokenTests(ManagerTestCase):
     def test_token_sources(self):
         with mock.patch.dict(os.environ, {}, clear=True):
@@ -697,6 +863,7 @@ class HttpTests(ManagerTestCase):
         connection.close()
         self.assertIn("script-src 'self'", policy)
         self.assertIn("frame-ancestors 'self'", policy)
+        self.assertIn("media-src https://*.civitai.com", policy)
         self.assertNotIn("unsafe-inline", policy)
 
     def test_proxy_origin_differing_from_host_is_accepted(self):
@@ -722,6 +889,14 @@ class HttpTests(ManagerTestCase):
             self.assertEqual(self.request("GET", path)[0], 200)
         for path in ("/../lora_manager.py", "/%2e%2e/lora_manager.py", "/x/../app.js"):
             self.assertEqual(self.request("GET", path)[0], 404)
+
+    def test_details_endpoint(self):
+        (self.root / "a.safetensors").write_bytes(safetensors_bytes())
+        status, data = self.request("GET", "/api/loras/details?path=a.safetensors")
+        self.assertEqual(status, 200)
+        self.assertEqual(json.loads(data)["file"]["filename"], "a.safetensors")
+        status, _ = self.request("GET", "/api/loras/details?path=..%2Fetc.safetensors")
+        self.assertEqual(status, 400)
 
     def test_errors_are_json(self):
         status, data = self.request(
