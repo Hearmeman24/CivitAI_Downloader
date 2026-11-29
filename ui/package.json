@@ -1,0 +1,11 @@
+{
+  "name": "lora-manager-ui",
+  "private": true,
+  "description": "Builds lora_manager_static/app.css. The built file is committed so pods need no Node.",
+  "scripts": {
+    "build": "tailwindcss --config tailwind.config.js --input input.css --output ../lora_manager_static/app.css --minify"
+  },
+  "devDependencies": {
+    "tailwindcss": "3.4.16"
+  }
+}

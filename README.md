@@ -117,6 +117,60 @@ Cached and resumed downloads use `status=cached` or `status=resumed`. A failure
 adds one terminal `ERROR failure stage=... message=...` line; aria2 progress and
 multi-line exception dumps are intentionally suppressed.
 
+## LoRA Manager web UI
+
+`lora_manager.py` is a small web page for a running pod: paste a link to
+download a LoRA, and browse the LoRAs already on disk. The HearmemanAI ComfyUI
+templates start it at boot on port 8190.
+
+```bash
+python3 lora_manager.py --loras-dir /workspace/ComfyUI/models/loras --port 8190
+```
+
+**Download tab.** Paste any of these:
+
+- A CivitAI model, version, download URL or AIR. When the link names exactly one
+  file it downloads straight away. Otherwise the page asks which version and
+  which files to fetch. When a version ships several files (fp16/fp32, pruned,
+  `.safetensors` and `.pt`, or separate LoRAs), each is listed by file ID and
+  any number can be ticked; CivitAI's primary file, else the safetensors one, is
+  ticked by default. A link that names a file ID downloads exactly that file. CivitAI files go through `CivitAIDownloader` unchanged,
+  so SHA-256 and exact size are verified as for the CLI. Non-LoRA models
+  (checkpoints and the like) are refused.
+- A Hugging Face file link (`/blob/` links are rewritten to `/resolve/`). Set
+  `HF_TOKEN` on the pod for gated or private repos.
+- Any other `https://` link to a `.safetensors` file, such as a LoRA Trainer
+  delivery link. No checksum is published for these, so the transfer is resumable
+  and the finished file must have a valid safetensors header with every tensor
+  inside the file. A file that holds no LoRA weight names is saved with a warning.
+
+Arbitrary links are fetched over HTTPS only, and every redirect hop must resolve
+to a public address, so the page cannot be used to reach the pod's private network.
+
+**My LoRAs tab.** Lists every `.safetensors`, `.pt` and `.ckpt` file under the LoRA folder. Each
+file is hashed once and looked up on CivitAI by hash, so LoRAs that exist on
+CivitAI show their name, version, base model, trigger words (click to copy) and
+a preview, whatever their filename or where they came from. Results are cached in
+`models/loras/.lora-manager/` on the volume. Files can be deleted from the page.
+
+**Token.** Set `CIVITAI_TOKEN` on the template before deploying. If it is
+missing, the page offers a password field that keeps a token in the server's
+memory for that pod session only; it is never written to disk or sent back to
+the browser. The page has no login: anyone with the pod's proxy URL can use it,
+like the ComfyUI port itself.
+
+The page is plain HTML and JavaScript with a committed Tailwind stylesheet, so
+pods need no Node. It uses the hearmemanai.com design (Sora, near-white pill
+buttons, lavender accent) and loads the HearmemanAI logo from hearmemanai.com
+rather than shipping an image file; if the site is unreachable the wordmark
+text shows on its own. After changing classes in `lora_manager_static/`, rebuild it:
+
+```bash
+cd ui && npm ci && npm run build
+```
+
+CI fails if the committed `app.css` does not match a fresh build.
+
 ## Safety and recovery behavior
 
 - A file is ready only when its exact byte count and SHA-256 match CivitAI metadata.
@@ -143,10 +197,10 @@ Install the development tools and run the complete offline suite:
 ```bash
 python3 -m pip install --requirement requirements-dev.txt
 python3 -m unittest discover -v
-python3 -m py_compile download.py download_with_aria.py test_*.py
-ruff check download.py download_with_aria.py test_*.py
-ruff format --check download.py download_with_aria.py test_*.py
-bandit --quiet --recursive download.py download_with_aria.py
+python3 -m py_compile download.py download_with_aria.py lora_manager.py test_*.py
+ruff check download.py download_with_aria.py lora_manager.py test_*.py
+ruff format --check download.py download_with_aria.py lora_manager.py test_*.py
+bandit --quiet --recursive download.py download_with_aria.py lora_manager.py
 ```
 
 The live integration test downloads the exact AIR fixture into a temporary

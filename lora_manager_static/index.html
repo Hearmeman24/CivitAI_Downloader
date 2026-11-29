@@ -1,0 +1,83 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<title>LoRA Manager · HearmemanAI</title>
+<!-- The logo is served by hearmemanai.com, not shipped: the runtime repo every
+     pod clones must stay free of binary files. -->
+<link rel="icon" href="https://hearmemanai.com/resources/optimized/logo-icon-64.png">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Sora:wght@400..700&family=JetBrains+Mono:wght@400&display=swap">
+<link rel="stylesheet" href="app.css">
+</head>
+<body class="bg-background text-foreground font-sans text-base antialiased">
+<div class="min-h-screen flex flex-col">
+  <header class="border-b border-border">
+    <div class="max-w-page mx-auto px-4 pt-4 flex flex-col gap-4">
+      <div class="flex items-center gap-3">
+        <a class="flex items-center gap-2 min-h-control shrink-0" href="https://hearmemanai.com" target="_blank" rel="noopener" aria-label="HearmemanAI home (opens hearmemanai.com)">
+          <img id="brand-logo" class="w-8 h-8 rounded-full object-cover shrink-0" src="https://hearmemanai.com/resources/optimized/logo-128.webp" alt="" width="32" height="32">
+          <span class="text-lg font-wordmark tracking-wordmark whitespace-nowrap">Hearmeman<span class="text-primary">AI</span></span>
+        </a>
+        <span class="hidden sm:inline text-border-strong" aria-hidden="true">/</span>
+        <span class="hidden sm:inline font-title truncate">LoRA Manager</span>
+        <a id="comfy-link" class="ml-auto shrink-0 whitespace-nowrap inline-flex items-center rounded-full border border-border-strong px-4 min-h-control text-sm font-medium hover:bg-surface-raised" href="#" target="_blank" rel="noopener">ComfyUI ↗</a>
+      </div>
+      <nav class="flex gap-6" role="tablist" aria-label="Sections">
+        <button type="button" role="tab" id="tab-download" data-tab="download" class="pb-3 border-b-2">Download</button>
+        <button type="button" role="tab" id="tab-library" data-tab="library" class="pb-3 border-b-2">My LoRAs <span id="lora-count" class="ml-1 inline-flex items-center rounded-full border border-border px-2 text-xs text-muted-foreground">…</span></button>
+      </nav>
+    </div>
+  </header>
+
+  <main class="flex-1 w-full max-w-page mx-auto px-4 py-8">
+    <section id="panel-download" role="tabpanel" aria-labelledby="tab-download" class="max-w-form mx-auto flex flex-col gap-6">
+      <div id="token-area"></div>
+
+      <form id="link-form" class="flex flex-col gap-2" autocomplete="off">
+        <label class="text-sm text-muted-foreground" for="link">Paste a link</label>
+        <div class="flex gap-2">
+          <input id="link" name="link" type="text" inputmode="url" spellcheck="false"
+            class="w-full min-w-0 bg-background border border-border rounded px-3 py-2 text-base text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-2 focus:ring-ring"
+            placeholder="CivitAI, Hugging Face, or any .safetensors link">
+          <button id="link-submit" type="submit" class="inline-flex items-center justify-center gap-2 rounded-full px-4 py-2 font-medium min-h-control shrink-0 bg-primary text-on-primary disabled:opacity-60">Download</button>
+        </div>
+        <p id="link-error" class="text-sm text-destructive hidden" role="alert"></p>
+        <div id="link-hint" class="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+          <span>Works with</span>
+          <span class="inline-flex items-center rounded-full border border-border px-2">civitai.com/models/…</span>
+          <span class="inline-flex items-center rounded-full border border-border px-2">huggingface.co/…/x.safetensors</span>
+          <span class="inline-flex items-center rounded-full border border-border px-2">any https://….safetensors</span>
+        </div>
+      </form>
+
+      <div id="resolved"></div>
+      <div id="jobs" class="flex flex-col gap-3"></div>
+    </section>
+
+    <section id="panel-library" role="tabpanel" aria-labelledby="tab-library" class="flex flex-col gap-6 hidden">
+      <div class="flex flex-wrap items-center gap-3">
+        <input id="search" type="search" placeholder="Search by name or trigger word" aria-label="Search LoRAs"
+          class="w-full sm:max-w-search min-w-0 bg-background border border-border rounded px-3 py-2 text-base text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-2 focus:ring-ring">
+        <select id="base-filter" aria-label="Filter by base model"
+          class="w-full sm:w-auto bg-background border border-border rounded px-3 py-2 text-base text-foreground focus:outline-none focus:ring-2 focus:ring-ring"></select>
+        <span id="library-summary" class="text-sm text-muted-foreground sm:ml-auto"></span>
+      </div>
+      <div id="grid" class="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-4"></div>
+    </section>
+  </main>
+
+  <footer class="border-t border-border">
+    <div class="max-w-page mx-auto px-4 py-6 flex flex-wrap items-center gap-3 text-sm text-muted-foreground">
+      <span>More free workflows, RunPod templates and guides at
+        <a class="text-foreground font-medium hover:underline" href="https://hearmemanai.com" target="_blank" rel="noopener">hearmemanai.com ↗</a></span>
+      <span id="loras-dir" class="sm:ml-auto text-xs truncate max-w-full"></span>
+    </div>
+  </footer>
+</div>
+<script src="app.js"></script>
+</body>
+</html>
