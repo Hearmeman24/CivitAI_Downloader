@@ -28,7 +28,10 @@ import requests
 from requests.adapters import HTTPAdapter
 from urllib3.util.retry import Retry
 
-CIVITAI_API_BASE = "https://civitai.com/api"
+# civitai.com hides the file names of mature-content versions (they all read
+# "LoRA.safetensors"); civitai.red serves the same API with the real names,
+# for SFW models too, and accepts the same API token.
+CIVITAI_API_BASE = "https://civitai.red/api"
 CIVITAI_HOSTS = {"civitai.com", "civitai.green", "civitai.red"}
 ARIA2_CONNECTIONS = 8
 ARIA2_SPLITS = 8
