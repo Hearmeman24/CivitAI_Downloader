@@ -12,6 +12,10 @@ only then makes the result visible under its final filename.
 - SHA-256 and exact-size verification for cached and downloaded files
 - Resumable aria2 transfers into private `.part` staging files
 - Atomic promotion to the final filename after verification
+- Descriptive names for generic uploads: a file CivitAI lists only as
+  `LoRA.safetensors`, `model.safetensors`, `pytorch_lora_weights.safetensors` and
+  similar is saved as `<model name>_<version name>.safetensors`, so different
+  LoRAs no longer collide on one path (`--filename` still overrides)
 - Bounded retries for rate limits, transient server errors, and connection failures
 - Output-directory confinement, portable filename validation, and symlink refusal
 - Per-filename process locks for concurrent invocations

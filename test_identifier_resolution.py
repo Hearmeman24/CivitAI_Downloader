@@ -153,6 +153,57 @@ class ResolveIdentifierTests(unittest.TestCase):
         self.assertEqual(resolved.file_id, FILE_ID)
         self.assertEqual(resolved.filename, FILENAME)
 
+    def test_generic_upload_names_are_named_after_model_and_version(self):
+        # CivitAI serves many uploads as just "LoRA.safetensors"; saving them
+        # under that name makes every LoRA fight over one path.
+        dl = self.downloader()
+        dl._fetch_model = lambda value: None
+        generic = version_data()
+        generic["files"][0]["name"] = "LoRA.safetensors"
+        other = version_data(model_id="2846342", version_id="3252213")
+        other["name"] = "V1 - Stills only"
+        other["model"]["name"] = "HMPussy - Pussy/Anus LoRA for MiniMax H3"
+        other["files"][0]["name"] = "LoRA.safetensors"
+        versions = {VERSION_ID: generic, "3252213": other}
+        dl._fetch_version = versions.get
+
+        first = dl.resolve_identifier("version:3268303")
+        second = dl.resolve_identifier("version:3252213")
+
+        self.assertEqual(first.filename, "HMNSFW-AIO_Sex_LoRA_V2.5.safetensors")
+        self.assertEqual(
+            second.filename,
+            "HMPussy-Pussy_Anus_LoRA_for_MiniMax_H3_V1-Stills_only.safetensors",
+        )
+
+    def test_descriptive_upload_names_are_kept(self):
+        name = dwa.CivitAIDownloader._local_filename
+        data = version_data()
+        for api_name in (FILENAME, "sharon_v1.safetensors", "my_lora_v2.pt"):
+            with self.subTest(api_name=api_name):
+                self.assertEqual(name(api_name, data, MODEL_ID, VERSION_ID), api_name)
+
+    def test_derived_names_are_safe_bounded_and_fall_back_to_ids(self):
+        name = dwa.CivitAIDownloader._local_filename
+        long_model = {"name": "v9", "model": {"name": "Long " * 100}}
+        derived = name("pytorch_lora_weights.safetensors", long_model, "1", "2")
+        self.assertTrue(derived.endswith("_v9.safetensors"))
+        self.assertLessEqual(
+            len(derived.encode("utf-8")), dwa.MAX_DERIVED_STEM_BYTES + 12
+        )
+        nameless = {"name": "v1", "model": {}}
+        self.assertEqual(
+            name("model.safetensors", nameless, "11", "22"),
+            "civitai_11_22.safetensors",
+        )
+        for model_name in ("../../etc", 'a<b>:"c|?*', "   "):
+            with self.subTest(model_name=model_name):
+                data = {"name": "v1", "model": {"name": model_name}}
+                result = name("LoRA.safetensors", data, "11", "22")
+                self.assertEqual(
+                    dwa.CivitAIDownloader._validated_filename(result), result
+                )
+
     def test_air_rejects_a_model_or_file_that_does_not_belong_to_version(self):
         dl = self.downloader()
         dl._fetch_model = lambda value: None

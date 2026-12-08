@@ -44,6 +44,30 @@ MAX_ARCHIVE_MEMBERS = 512
 MAX_ARCHIVE_EXPANDED_BYTES = 64 * 1024 * 1024 * 1024
 MAX_ARCHIVE_COMPRESSION_RATIO = 200
 MAX_FILENAME_BYTES = 240
+MAX_DERIVED_STEM_BYTES = 120
+
+# Upload names that say nothing about the model. Many authors upload every
+# version as "LoRA.safetensors" or the trainer's default output name, so these
+# would all land on one path; such files are named after the model instead.
+_GENERIC_FILE_STEMS = {
+    "adaptermodel",
+    "checkpoint",
+    "diffusionpytorchmodel",
+    "embedding",
+    "file",
+    "final",
+    "last",
+    "locon",
+    "loha",
+    "lokr",
+    "lora",
+    "loraweights",
+    "lycoris",
+    "model",
+    "output",
+    "pytorchloraweights",
+    "untitled",
+}
 
 _TOKEN_RE = re.compile(
     r"((?:[?&](?:token|api_key|authorization|x-amz-signature|"
@@ -436,7 +460,9 @@ class CivitAIDownloader:
         version_id = str(version_data.get("id") or "")
         model_id = str(version_data.get("modelId") or "")
         file_id = str(selected.get("id") or "")
-        filename = str(selected.get("name") or "")
+        filename = CivitAIDownloader._local_filename(
+            str(selected.get("name") or ""), version_data, model_id, version_id
+        )
         hashes = selected.get("hashes") or {}
         sha256 = str(hashes.get("SHA256") or "").upper()
         size_kb = selected.get("sizeKB")
@@ -475,6 +501,53 @@ class CivitAIDownloader:
             file_type=str(selected.get("type") or "unknown"),
             file_format=str(metadata.get("format") or "unknown"),
         )
+
+    @staticmethod
+    def _filename_part(value: str) -> str:
+        text = unicodedata.normalize("NFC", str(value or ""))
+        text = re.sub(r"[^\w.\-]+", "_", text)
+        text = re.sub(r"_*-_*", "-", text)
+        text = re.sub(r"([_.\-])[_.\-]+", r"\1", text)
+        return text.strip("_.-")
+
+    @staticmethod
+    def _truncate_utf8(value: str, max_bytes: int) -> str:
+        encoded = value.encode("utf-8")
+        if len(encoded) <= max_bytes:
+            return value
+        return encoded[:max_bytes].decode("utf-8", "ignore").rstrip("_.-")
+
+    @staticmethod
+    def _local_filename(
+        api_name: str, version_data: dict, model_id: str, version_id: str
+    ) -> str:
+        """Return the name to save under: CivitAI's, unless it is generic.
+
+        A generic upload name such as ``LoRA.safetensors`` is replaced by
+        ``<model name>_<version name><ext>`` so different LoRAs do not collide.
+        """
+        stem, dot, extension = api_name.rpartition(".")
+        if not dot:
+            stem, extension = api_name, ""
+        if re.sub(r"[\W_]+", "", stem).casefold() not in _GENERIC_FILE_STEMS:
+            return api_name
+
+        part = CivitAIDownloader._filename_part
+        model_part = part((version_data.get("model") or {}).get("name") or "")
+        version_part = part(version_data.get("name") or "")
+        if not model_part:
+            model_part = f"civitai_{model_id or 'model'}"
+            version_part = version_id or version_part
+        version_part = CivitAIDownloader._truncate_utf8(version_part, 40)
+        model_budget = MAX_DERIVED_STEM_BYTES - len(version_part.encode("utf-8")) - 1
+        model_part = CivitAIDownloader._truncate_utf8(model_part, model_budget)
+        derived = "_".join(value for value in (model_part, version_part) if value)
+        suffix = f".{part(extension)}" if part(extension) else ""
+        candidate = derived + suffix
+        try:
+            return CivitAIDownloader._validated_filename(candidate)
+        except UnsafePathError:
+            return f"civitai_{model_id}_{version_id}{suffix}"
 
     def _resolve_version_reference(
         self, reference: CivitAIReference, version_data: dict | None = None
