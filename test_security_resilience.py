@@ -254,6 +254,21 @@ class CredentialAndNetworkTests(unittest.TestCase):
                 "https://civitai.com/api/download/models/20?token=secret"
             )
 
+    def test_metadata_is_requested_from_civitai_red(self):
+        # civitai.com lists mature-content files only as "LoRA.safetensors".
+        response = mock.Mock(status_code=200)
+        response.json.return_value = {"id": 20}
+        session = mock.Mock()
+        session.get.return_value = response
+        downloader = dwa.CivitAIDownloader(
+            "secret", tempfile.mkdtemp(), session=session
+        )
+
+        downloader._fetch_version("20")
+
+        url = session.get.call_args.args[0]
+        self.assertEqual(url, "https://civitai.red/api/v1/model-versions/20")
+
     def test_http_session_retries_rate_limits_and_transient_server_failures(self):
         downloader = dwa.CivitAIDownloader("token", tempfile.mkdtemp())
         retry = downloader.session.adapters["https://"].max_retries

@@ -28,7 +28,10 @@ import requests
 from requests.adapters import HTTPAdapter
 from urllib3.util.retry import Retry
 
-CIVITAI_API_BASE = "https://civitai.com/api"
+# civitai.com hides the file names of mature-content versions (they all read
+# "LoRA.safetensors"); civitai.red serves the same API with the real names,
+# for SFW models too, and accepts the same API token.
+CIVITAI_API_BASE = "https://civitai.red/api"
 CIVITAI_HOSTS = {"civitai.com", "civitai.green", "civitai.red"}
 ARIA2_CONNECTIONS = 8
 ARIA2_SPLITS = 8
@@ -44,6 +47,30 @@ MAX_ARCHIVE_MEMBERS = 512
 MAX_ARCHIVE_EXPANDED_BYTES = 64 * 1024 * 1024 * 1024
 MAX_ARCHIVE_COMPRESSION_RATIO = 200
 MAX_FILENAME_BYTES = 240
+MAX_DERIVED_STEM_BYTES = 120
+
+# Upload names that say nothing about the model. Many authors upload every
+# version as "LoRA.safetensors" or the trainer's default output name, so these
+# would all land on one path; such files are named after the model instead.
+_GENERIC_FILE_STEMS = {
+    "adaptermodel",
+    "checkpoint",
+    "diffusionpytorchmodel",
+    "embedding",
+    "file",
+    "final",
+    "last",
+    "locon",
+    "loha",
+    "lokr",
+    "lora",
+    "loraweights",
+    "lycoris",
+    "model",
+    "output",
+    "pytorchloraweights",
+    "untitled",
+}
 
 _TOKEN_RE = re.compile(
     r"((?:[?&](?:token|api_key|authorization|x-amz-signature|"
@@ -436,7 +463,9 @@ class CivitAIDownloader:
         version_id = str(version_data.get("id") or "")
         model_id = str(version_data.get("modelId") or "")
         file_id = str(selected.get("id") or "")
-        filename = str(selected.get("name") or "")
+        filename = CivitAIDownloader._local_filename(
+            str(selected.get("name") or ""), version_data, model_id, version_id
+        )
         hashes = selected.get("hashes") or {}
         sha256 = str(hashes.get("SHA256") or "").upper()
         size_kb = selected.get("sizeKB")
@@ -476,8 +505,111 @@ class CivitAIDownloader:
             file_format=str(metadata.get("format") or "unknown"),
         )
 
+    @staticmethod
+    def _filename_part(value: str) -> str:
+        text = unicodedata.normalize("NFC", str(value or ""))
+        text = re.sub(r"[^\w.\-]+", "_", text)
+        text = re.sub(r"_*-_*", "-", text)
+        text = re.sub(r"([_.\-])[_.\-]+", r"\1", text)
+        return text.strip("_.-")
+
+    @staticmethod
+    def _is_generic_filename(name: str) -> bool:
+        stem, dot, _ = str(name or "").rpartition(".")
+        if not dot:
+            stem = str(name or "")
+        return re.sub(r"[\W_]+", "", stem).casefold() in _GENERIC_FILE_STEMS
+
+    @staticmethod
+    def _truncate_utf8(value: str, max_bytes: int) -> str:
+        encoded = value.encode("utf-8")
+        if len(encoded) <= max_bytes:
+            return value
+        return encoded[:max_bytes].decode("utf-8", "ignore").rstrip("_.-")
+
+    @staticmethod
+    def _local_filename(
+        api_name: str, version_data: dict, model_id: str, version_id: str
+    ) -> str:
+        """Return the name to save under: CivitAI's, unless it is generic.
+
+        A generic name such as ``LoRA.safetensors`` that survived the lookup in
+        ``_with_uploaded_name`` is replaced by ``<model name>_<version name><ext>``
+        so different LoRAs do not collide.
+        """
+        if not CivitAIDownloader._is_generic_filename(api_name):
+            return api_name
+        _, dot, extension = api_name.rpartition(".")
+        if not dot:
+            extension = ""
+
+        part = CivitAIDownloader._filename_part
+        model_part = part((version_data.get("model") or {}).get("name") or "")
+        version_part = part(version_data.get("name") or "")
+        if not model_part:
+            model_part = f"civitai_{model_id or 'model'}"
+            version_part = version_id or version_part
+        version_part = CivitAIDownloader._truncate_utf8(version_part, 40)
+        model_budget = MAX_DERIVED_STEM_BYTES - len(version_part.encode("utf-8")) - 1
+        model_part = CivitAIDownloader._truncate_utf8(model_part, model_budget)
+        derived = "_".join(value for value in (model_part, version_part) if value)
+        suffix = f".{part(extension)}" if part(extension) else ""
+        candidate = derived + suffix
+        try:
+            return CivitAIDownloader._validated_filename(candidate)
+        except UnsafePathError:
+            return f"civitai_{model_id}_{version_id}{suffix}"
+
+    def _with_uploaded_name(
+        self, version_data: dict, selected: dict, model_data: dict | None = None
+    ) -> dict:
+        """Recover the uploaded file name when the version endpoint hides it.
+
+        CivitAI's model-versions endpoint lists some files only as
+        ``LoRA.safetensors`` while the models endpoint reports the name the
+        author uploaded for the same file. Take that name only for the same
+        file ID with the same SHA-256.
+        """
+        if not self._is_generic_filename(str(selected.get("name") or "")):
+            return selected
+        model_id = str(version_data.get("modelId") or "")
+        if model_data is None or str(model_data.get("id")) != model_id:
+            if not model_id:
+                return selected
+            try:
+                model_data = self._fetch_model(model_id)
+            except DownloaderError:
+                return selected
+            if model_data is None:
+                return selected
+        file_id = str(selected.get("id") or "")
+        sha256 = str((selected.get("hashes") or {}).get("SHA256") or "").upper()
+        for version in model_data.get("modelVersions") or []:
+            if str(version.get("id")) != str(version_data.get("id")):
+                continue
+            for candidate in version.get("files") or []:
+                name = str(candidate.get("name") or "")
+                candidate_sha = str(
+                    (candidate.get("hashes") or {}).get("SHA256") or ""
+                ).upper()
+                if (
+                    str(candidate.get("id")) == file_id
+                    and candidate_sha == sha256
+                    and name
+                    and not self._is_generic_filename(name)
+                ):
+                    try:
+                        self._validated_filename(name)
+                    except UnsafePathError:
+                        return selected
+                    return {**selected, "name": name}
+        return selected
+
     def _resolve_version_reference(
-        self, reference: CivitAIReference, version_data: dict | None = None
+        self,
+        reference: CivitAIReference,
+        version_data: dict | None = None,
+        model_data: dict | None = None,
     ) -> ResolvedCivitAIResource:
         version_id = reference.version_id
         if not version_id:
@@ -486,6 +618,7 @@ class CivitAIDownloader:
         if version_data is None:
             raise IdentifierError(f"CivitAI model version {version_id} was not found")
         selected = self._select_version_file(version_data, reference.file_id)
+        selected = self._with_uploaded_name(version_data, selected, model_data)
         return self._resource_from_file(reference, version_data, selected)
 
     def _resolve_model_reference(
@@ -503,7 +636,7 @@ class CivitAIDownloader:
             model_id=model_id,
             version_id=self._default_version_id(model_data),
         )
-        return self._resolve_version_reference(version_reference)
+        return self._resolve_version_reference(version_reference, model_data=model_data)
 
     def resolve_identifier(self, identifier: str) -> ResolvedCivitAIResource:
         reference = parse_civitai_reference(identifier)
