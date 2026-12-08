@@ -153,9 +153,68 @@ class ResolveIdentifierTests(unittest.TestCase):
         self.assertEqual(resolved.file_id, FILE_ID)
         self.assertEqual(resolved.filename, FILENAME)
 
+    def test_generic_version_name_is_replaced_by_the_uploaded_name(self):
+        # The model-versions endpoint can list a file as "LoRA.safetensors"
+        # while the models endpoint has the name the author uploaded.
+        dl = self.downloader()
+        generic = version_data()
+        generic["files"][0]["name"] = "LoRA.safetensors"
+        model = model_data()
+        model["modelVersions"][0]["files"] = [
+            {
+                "id": int(FILE_ID),
+                "name": FILENAME,
+                "hashes": {"SHA256": FILE_SHA256},
+            }
+        ]
+        fetched = []
+        dl._fetch_version = lambda value: generic if value == VERSION_ID else None
+
+        def fetch_model(value):
+            fetched.append(value)
+            return model if value == MODEL_ID else None
+
+        dl._fetch_model = fetch_model
+
+        self.assertEqual(dl.resolve_identifier("version:3268303").filename, FILENAME)
+        self.assertEqual(dl.resolve_identifier("model:2834417").filename, FILENAME)
+        # The model lookup is reused, not repeated, for a model link.
+        self.assertEqual(fetched, [MODEL_ID, MODEL_ID])
+
+    def test_uploaded_name_needs_the_same_file_and_hash(self):
+        dl = self.downloader()
+        generic = version_data()
+        generic["files"][0]["name"] = "LoRA.safetensors"
+        model = model_data()
+        model["modelVersions"][0]["files"] = [
+            {"id": int(FILE_ID), "name": FILENAME, "hashes": {"SHA256": "0" * 64}},
+            {"id": 1, "name": "other.safetensors", "hashes": {"SHA256": FILE_SHA256}},
+        ]
+        dl._fetch_version = lambda value: generic
+        dl._fetch_model = lambda value: model
+
+        resolved = dl.resolve_identifier("version:3268303")
+
+        self.assertEqual(resolved.filename, "HMNSFW-AIO_Sex_LoRA_V2.5.safetensors")
+
+    def test_uploaded_name_lookup_failure_falls_back_to_derived_name(self):
+        dl = self.downloader()
+        generic = version_data()
+        generic["files"][0]["name"] = "LoRA.safetensors"
+        dl._fetch_version = lambda value: generic
+
+        def unavailable(value):
+            raise dwa.MetadataError("could not fetch CivitAI model")
+
+        dl._fetch_model = unavailable
+
+        resolved = dl.resolve_identifier("version:3268303")
+
+        self.assertEqual(resolved.filename, "HMNSFW-AIO_Sex_LoRA_V2.5.safetensors")
+
     def test_generic_upload_names_are_named_after_model_and_version(self):
-        # CivitAI serves many uploads as just "LoRA.safetensors"; saving them
-        # under that name makes every LoRA fight over one path.
+        # When no uploaded name can be found either, saving every such file as
+        # "LoRA.safetensors" would make every LoRA fight over one path.
         dl = self.downloader()
         dl._fetch_model = lambda value: None
         generic = version_data()
